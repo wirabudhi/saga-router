@@ -129,11 +129,13 @@ async fn kept_tokens_survive_a_restart_until_a_new_login() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     let rig = start_router_with_store(&cfg("expired", "r-good", None), &up, store.clone()).await;
     rig.chat(ask()).await;
+    rig.state.writer.flush().await;
     let before = calls(&log).len();
 
     // Restart with the same config: the kept token is used, no refresh.
     let rig = start_router_with_store(&cfg("expired", "r-good", None), &up, store.clone()).await;
     rig.chat(ask()).await;
+    rig.state.writer.flush().await;
     assert_eq!(calls(&log)[before..], [c("chat", "ok-renewed")]);
 
     // A new login in config (different refresh token) wins over kept tokens.

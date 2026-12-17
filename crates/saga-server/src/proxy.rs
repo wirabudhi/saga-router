@@ -45,14 +45,9 @@ fn ordered_accounts<'a>(state: &'a Shared, provider: usize) -> Vec<&'a Account> 
     accounts
 }
 
-/// Run a store write off the async runtime; failures are only logged.
+/// Queue a store write; writes land in the order they were made.
 fn persist(state: &Shared, what: &'static str, f: impl FnOnce(&saga_store::Store) -> saga_store::Result<()> + Send + 'static) {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = f(&store) {
-            tracing::warn!(error = %e, "failed to save {what}");
-        }
-    });
+    state.writer.submit(what, f);
 }
 
 struct Attempt<'a> {

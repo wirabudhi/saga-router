@@ -4,6 +4,7 @@ pub mod health;
 pub mod import;
 pub mod proxy;
 pub mod tokens;
+pub mod writer;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +31,8 @@ pub struct AppState {
     pub upstream: Upstream,
     pub health: Health,
     pub tokens: tokens::Tokens,
+    /// Ordered background writes to `store`.
+    pub writer: writer::Writer,
 }
 
 pub type Shared = Arc<AppState>;
@@ -38,7 +41,8 @@ impl AppState {
     pub fn new(config: Config, store: Arc<Store>) -> Result<Shared, Box<dyn std::error::Error>> {
         let now = saga_core::time::now_ms();
         let health = Health::new(config.providers.len(), store.load_cooldowns(now)?);
-        Ok(Arc::new(AppState { config, store, upstream: Upstream::new()?, health, tokens: Default::default() }))
+        let writer = writer::Writer::new(store.clone());
+        Ok(Arc::new(AppState { config, store, upstream: Upstream::new()?, health, tokens: Default::default(), writer }))
     }
 }
 
