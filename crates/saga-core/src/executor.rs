@@ -306,13 +306,23 @@ impl Executor for HttpExecutor {
             // Do not buffer: hand the raw byte stream to the caller. Error
             // statuses are still streamed so the caller can read the body and
             // build an error frame in the right dialect.
-            let stream = response
-                .bytes_stream()
-                .map(|item| item.map_err(|e| CoreError::Transport(e.to_string())));
+            let stream: ByteStream = Box::new(
+                response
+                    .bytes_stream()
+                    .map(|item| item.map_err(|e| CoreError::Transport(e.to_string()))),
+            );
+            let stream = if (200..300).contains(&status)
+                && crate::quirks::codebuddy::variant(&self.provider)
+                    == Some(crate::quirks::codebuddy::Variant::Cn)
+            {
+                crate::quirks::codebuddy::normalize_cn_stream(stream)
+            } else {
+                stream
+            };
             return Ok(UpstreamResponse {
                 status,
                 headers,
-                body: Some(Box::new(stream)),
+                body: Some(stream),
                 json: None,
                 raw_body: None,
                 url,

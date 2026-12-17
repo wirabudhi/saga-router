@@ -44,6 +44,7 @@ pub mod stream;
 pub mod translator;
 pub mod wire;
 pub mod routing;
+pub mod quirks;
 
 pub use error::CoreError;
 pub use executor::{ByteStream, Executor, HttpExecutor, RequestSpec, UpstreamResponse};

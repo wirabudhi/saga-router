@@ -332,7 +332,11 @@ where
                 return Ok(response);
             }
             Err(err) => {
-                let status = err.status();
+                // CodeBuddy reports its frequency limit (6004) as a client
+                // error; treat it as a 429 with an exact reset when known.
+                let codebuddy_limit = saga_core::quirks::codebuddy::variant(&resolved.provider)
+                    .and_then(|_| saga_core::quirks::codebuddy::rate_limit_from_error(&err));
+                let status = if codebuddy_limit.is_some() { 429 } else { err.status() };
                 let text_for_rules = match &err {
                     CoreError::Upstream { message, body, .. } => {
                         if let Some(b) = body {
@@ -359,12 +363,20 @@ where
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32;
 
-                let decision = check_fallback_error(
-                    status,
-                    &text_for_rules,
-                    backoff_level,
-                    Some(&resolved.provider),
-                );
+                let decision = match codebuddy_limit.as_ref().and_then(|l| l.cooldown_ms(now_ms)) {
+                    Some(cooldown_ms) => saga_core::FallbackDecision {
+                        should_fallback: true,
+                        cooldown_ms,
+                        new_backoff_level: 0,
+                        request_scoped: false,
+                    },
+                    None => check_fallback_error(
+                        status,
+                        &text_for_rules,
+                        backoff_level,
+                        Some(&resolved.provider),
+                    ),
+                };
 
                 if decision.should_fallback {
                     let lock_key = build_model_lock_key(&resolved.model);

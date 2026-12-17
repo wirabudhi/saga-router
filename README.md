@@ -14,7 +14,7 @@ Repo ini **100% Rust**. Tidak ada Node.js, Next.js, atau JavaScript di runtime m
 | Combo fallback + account fallback (aturan error & backoff paritas dengan 9router) | ✅ |
 | Baca/tulis `data.sqlite` milik 9router (drop-in, tanpa migrasi) | ✅ |
 | Validasi API key format 9router (`sk-{machineId}-{keyId}-{crc8}`) | ✅ |
-| Executor CodeBuddy (force stream, bentuk pesan, header IDE, error 6004) | ⏳ Fase 1 |
+| Executor CodeBuddy CN + intl (force stream, bentuk pesan, header IDE, normalisasi stream CN, 6004 → cooldown sampai reset) | ✅ |
 | Refresh token OAuth | ⏳ Fase 2 |
 | Dashboard (Rust → WASM) | ⏳ Fase 3 |
 

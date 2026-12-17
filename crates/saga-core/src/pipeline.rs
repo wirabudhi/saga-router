@@ -262,12 +262,24 @@ where
     if let Some(obj) = body.as_object_mut() {
         obj.insert("stream".into(), Value::Bool(upstream_stream));
     }
+    let codebuddy = crate::quirks::codebuddy::variant(&spec.id);
+    if let Some(v) = codebuddy {
+        crate::quirks::codebuddy::shape_body(v, &mut body);
+    }
 
 
     let provider_format = spec.format.clone();
     let mut spec = RequestSpec::new(url, provider_format.clone())
         .with_api_key(ctx.api_key.clone())
         .with_stream(upstream_stream);
+    if let Some(v) = codebuddy {
+        for (name, value) in crate::quirks::codebuddy::static_headers(v) {
+            spec = spec.with_header(name, value);
+        }
+        for (name, value) in crate::quirks::codebuddy::request_id_headers() {
+            spec = spec.with_header(name, value);
+        }
+    }
     for (name, value) in &ctx.extra_headers {
         spec = spec.with_header(name.clone(), value.clone());
     }
