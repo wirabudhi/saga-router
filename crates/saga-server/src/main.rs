@@ -24,6 +24,7 @@ Commands:
   import-9router [file] [--force]
                             Import accounts, combos and API keys from a 9router
                             data.sqlite (default ~/.9router/db/data.sqlite)
+  healthcheck               Exit 0 if the local server answers /health
   version                   Print the version
 
 Files live in $SAGA_HOME (default ~/.saga-router): config.toml, state.sqlite.
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
             Err(_) => Err("usage: days must be a number".into()),
         },
         ["import-9router", rest @ ..] => import(&paths, rest),
+        ["healthcheck"] => healthcheck(&paths),
         ["version"] | ["--version"] | ["-V"] => {
             println!("saga-router {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -171,6 +173,35 @@ fn serve(paths: &Paths) -> Res {
         let state = saga_server::AppState::new(cfg, store)?;
         saga_server::serve(state).await
     })
+}
+
+/// For container health checks (the image has no curl): GET /health on the
+/// configured port over plain TCP.
+fn healthcheck(paths: &Paths) -> Res {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let cfg = load_config(paths)?;
+    let host = cfg.server.host.trim_start_matches('[').trim_end_matches(']');
+    let ip: std::net::IpAddr = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) if ip.is_unspecified() && ip.is_ipv4() => [127, 0, 0, 1].into(),
+        Ok(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+        Ok(ip) => ip,
+        Err(_) => [127, 0, 0, 1].into(),
+    };
+    let addr = SocketAddr::new(ip, cfg.server.port);
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf)?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    if head.starts_with("HTTP/1.1 200") {
+        Ok(())
+    } else {
+        Err(format!("unhealthy: {}", head.lines().next().unwrap_or("no answer")).into())
+    }
 }
 
 fn init(paths: &Paths) -> Res {

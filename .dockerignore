@@ -1,0 +1,6 @@
+target
+.git
+.github
+*.sqlite
+*.sqlite-*
+.env

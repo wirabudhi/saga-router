@@ -1,0 +1,71 @@
+# Saga Router as a systemd service.
+#
+# Install (as root):
+#   install -m 755 saga-router /usr/local/bin/saga-router
+#   useradd --system --home-dir /var/lib/saga-router --shell /usr/sbin/nologin saga-router
+#   install -m 644 saga-router.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   sudo -u saga-router SAGA_HOME=/var/lib/saga-router saga-router import-9router /path/to/data.sqlite
+#   systemctl enable --now saga-router
+#
+# CLI against the service's data (keys, usage, check):
+#   sudo -u saga-router SAGA_HOME=/var/lib/saga-router saga-router keys create omp
+#
+# To accept remote clients, add an override (systemctl edit saga-router):
+#   [Service]
+#   Environment=SAGA_HOST=0.0.0.0
+
+[Unit]
+Description=Saga Router (OpenAI-compatible LLM gateway)
+Documentation=https://github.com/wirabudhi/saga-router
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=saga-router
+Group=saga-router
+Environment=SAGA_HOME=/var/lib/saga-router
+Environment=RUST_LOG=info
+ExecStartPre=/usr/local/bin/saga-router check
+ExecStart=/usr/local/bin/saga-router serve
+Restart=on-failure
+RestartSec=3
+
+# Files: /var/lib/saga-router (0700), everything else read-only.
+StateDirectory=saga-router
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+# Kernel and privileges.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+# Resources: the router idles around 6 MB.
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

@@ -41,6 +41,28 @@ Importer membawa akun CodeBuddy, node OpenAI-compatible beserta akunnya, model c
 dan API key aktif. Nama model (`cbcn/glm-5.2`, `lyber/…`, nama combo) dan API key klien tetap
 sama, jadi konfigurasi klien tidak perlu diubah. Yang tidak didukung dicantumkan di laporan.
 
+## Instalasi
+
+**Binary siap pakai.** Setiap tag `v*` menerbitkan binary statis di GitHub Releases:
+Linux x86_64/aarch64 (musl, tanpa dependensi) dan macOS arm64. Tiap file disertai `.sha256`.
+
+**Docker** (image `FROM scratch`, sekitar 7,6 MB, user non-root, data di volume `/data`):
+
+```bash
+docker build -t saga-router .                       # atau: ghcr.io/wirabudhi/saga-router
+docker run --rm -v saga:/data saga-router init
+docker run --rm -v saga:/data -v /path/ke/9router/db:/import:ro saga-router import-9router /import/data.sqlite --force
+docker run --rm -v saga:/data saga-router keys create omp
+docker run -d --name saga --restart unless-stopped -p 20128:20128 -v saga:/data saga-router
+```
+
+Image ini memakai `SAGA_HOST=0.0.0.0`, jadi API key wajib. Health check memakai
+`saga-router healthcheck` (image tidak punya shell maupun curl).
+
+**systemd (VPS):** lihat `packaging/systemd/saga-router.service`. Unit ini memakai user khusus,
+data di `/var/lib/saga-router` (mode 700), sandbox systemd (skor `systemd-analyze security`
+3.4), dan batas memori 256 MB. Langkah instalasinya ada di komentar bagian atas file itu.
+
 ## config.toml
 
 ```toml
@@ -118,6 +140,7 @@ saga-router keys create <nama>   buat API key klien
 saga-router keys list | revoke <id|nama>
 saga-router usage [hari]
 saga-router import-9router [file] [--force]
+saga-router healthcheck          exit 0 kalau server lokal menjawab /health
 ```
 
 ## Struktur
@@ -129,6 +152,9 @@ crates/
 ├── saga-store    state.sqlite: API key (hash), cooldown, usage, token OAuth
 └── saga-server   axum server, proxy + fallback, refresh token, CLI, importer 9router
 ```
+
+`Dockerfile`, `packaging/systemd/`, dan `.github/workflows/` (CI + rilis, hanya langkah shell
+tanpa action JavaScript).
 
 ## Test
 

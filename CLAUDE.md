@@ -29,6 +29,15 @@ cargo run -p saga-server --bin saga-router -- check
   ditulis ke store), `tokens.rs` (refresh OAuth CodeBuddy, satu refresh per akun),
   `main.rs` (CLI), `import.rs`.
 
+## Packaging
+
+- `Dockerfile`: build musl di `rust:1-alpine`, hasil akhir `FROM scratch` (TLS pakai webpki-roots
+  bawaan, jadi tidak perlu paket CA).
+- `packaging/systemd/saga-router.service`: unit dengan hardening; uji ulang di Linux kalau
+  mengubah `SystemCallFilter`.
+- `.github/workflows/`: hanya langkah `run:` (git, rustup, gh, docker). Jangan tambahkan
+  action berbasis JavaScript (`actions/*`).
+
 ## Aturan
 
 - Keamanan dulu: API key wajib untuk host non-loopback, key hanya disimpan sebagai hash,
