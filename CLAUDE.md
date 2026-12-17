@@ -26,7 +26,8 @@ cargo run -p saga-server --bin saga-router -- check
 - `saga-store`: `state.sqlite` (API key ter-hash, cooldown, usage). Migrasi via
   `PRAGMA user_version`; tambahkan migrasi baru di akhir array, jangan ubah yang lama.
 - `saga-server`: `proxy.rs` (loop target × akun), `health.rs` (cooldown di memori +
-  ditulis ke store), `main.rs` (CLI), `import.rs`.
+  ditulis ke store), `tokens.rs` (refresh OAuth CodeBuddy, satu refresh per akun),
+  `main.rs` (CLI), `import.rs`.
 
 ## Aturan
 

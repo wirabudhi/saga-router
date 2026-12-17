@@ -17,7 +17,7 @@ web: konfigurasi lewat satu file `config.toml` dan perintah CLI.
 | API key klien disimpan sebagai hash SHA-256 | ✅ |
 | Usage harian per provider/akun/model (`saga-router usage`) | ✅ |
 | Import sekali jalan dari 9router (`saga-router import-9router`) | ✅ |
-| Refresh token OAuth CodeBuddy | ⏳ |
+| Refresh token OAuth CodeBuddy otomatis (5 menit sebelum expired, atau saat 401) | ✅ |
 
 ## Mulai
 
@@ -70,6 +70,8 @@ models = ["glm-5.2"]
   [[providers.accounts]]
   name = "account-1"
   api_key = "<access token>"
+  refresh_token = "<refresh token>"       # opsional: access token diperbarui otomatis
+  expires_at = "2026-12-31T00:00:00Z"     # opsional: kapan access token habis
 
 [[combos]]
 name = "smart"
@@ -92,10 +94,16 @@ Saat request gagal:
 
 Kalau semua akun sedang istirahat, klien menerima 429 dengan header `Retry-After`.
 
+Token CodeBuddy: akun dengan `refresh_token` diperbarui otomatis 5 menit sebelum `expires_at`,
+atau saat gateway menjawab 401 (lalu request diulang sekali dengan akun yang sama). Token hasil
+pembaruan disimpan di `state.sqlite`, jadi tetap terpakai setelah restart. Kalau lo login ulang
+dan menaruh `refresh_token` baru di config, token baru itu yang dipakai. `saga-router check`
+menampilkan kapan tiap token habis.
+
 ## File & environment
 
-- `SAGA_HOME` (default `~/.saga-router`): `config.toml` (berisi token, mode 600) dan
-  `state.sqlite` (hash API key, cooldown, usage).
+- `SAGA_HOME` (default `~/.saga-router`, mode 700): `config.toml` (berisi token, mode 600) dan
+  `state.sqlite` (mode 600: hash API key, cooldown, usage, token OAuth hasil pembaruan).
 - `--config <file>`: pakai config lain.
 - `SAGA_HOST`, `SAGA_PORT`: timpa `[server]`.
 - `RUST_LOG`: level log (default `info`). Token dan API key tidak pernah ditulis ke log.
@@ -118,8 +126,8 @@ saga-router import-9router [file] [--force]
 crates/
 ├── saga-core     engine: request builder, SSE (fold/tap usage), aturan fallback, CodeBuddy
 ├── saga-config   config.toml: parsing, validasi, resolusi model/combo
-├── saga-store    state.sqlite: API key (hash), cooldown, usage
-└── saga-server   axum server, proxy + fallback, CLI, importer 9router
+├── saga-store    state.sqlite: API key (hash), cooldown, usage, token OAuth
+└── saga-server   axum server, proxy + fallback, refresh token, CLI, importer 9router
 ```
 
 ## Test
