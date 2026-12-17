@@ -1,0 +1,25 @@
+# Saga Router config. Copy to ~/.saga-router/config.toml.
+# Real keys belong only in your local copy; never commit them.
+
+api_keys = ["sk-change-me"]   # what Oh My Pi sends as its API key
+
+[server]
+listen = "127.0.0.1:20128"
+
+[[provider]]
+id = "lyber"
+kind = "openai-compatible"
+base_url = "https://lyber.example/v1"
+api_keys = ["..."]
+models = ["model-a"]
+
+[[provider]]
+id = "cb"
+kind = "codebuddy-intl"        # or "codebuddy-cn"
+api_keys = ["..."]
+models = ["glm-5.2", "kimi-k2.7"]
+
+# Client asks for model "main"; tried left to right.
+[[combo]]
+name = "main"
+models = ["cb/glm-5.2", "lyber/model-a"]
