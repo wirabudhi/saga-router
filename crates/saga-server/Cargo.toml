@@ -2,18 +2,34 @@
 name = "saga-server"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [[bin]]
 name = "saga-router"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-axum.workspace = true
-saga-core.workspace = true
-saga-providers.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
+saga-db = { workspace = true }
+saga-config = { workspace = true }
+saga-auth = { workspace = true }
+saga-core = { workspace = true }
+
+tokio = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+arc-swap = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rust-embed = { version = "8", features = ["mime-guess"] }
+
+[dev-dependencies]
+# In-process HTTP assertions use `tower::ServiceExt::oneshot`. The proxy tests
+# additionally stand up a real axum mock upstream on an ephemeral port.
+tokio = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }

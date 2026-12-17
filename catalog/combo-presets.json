@@ -1,0 +1,203 @@
+{
+  "sources": [
+    "cursor",
+    "claude"
+  ],
+  "validNameRegex": "^[a-zA-Z0-9_.\\-]+$",
+  "source": "src/lib/comboPresets.js",
+  "presets": {
+    "cursor": [
+      {
+        "name": "default",
+        "models": [
+          "cu/default"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-opus-high-thinking",
+        "models": [
+          "cu/claude-4.5-opus-high-thinking"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-opus-high",
+        "models": [
+          "cu/claude-4.5-opus-high"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-sonnet-thinking",
+        "models": [
+          "cu/claude-4.5-sonnet-thinking"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-sonnet",
+        "models": [
+          "cu/claude-4.5-sonnet"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-haiku",
+        "models": [
+          "cu/claude-4.5-haiku"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.5-opus",
+        "models": [
+          "cu/claude-4.5-opus"
+        ],
+        "exists": false
+      },
+      {
+        "name": "gpt-5.2-codex",
+        "models": [
+          "cu/gpt-5.2-codex"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.6-opus-max",
+        "models": [
+          "cu/claude-4.6-opus-max"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-4.6-sonnet-medium-thinking",
+        "models": [
+          "cu/claude-4.6-sonnet-medium-thinking"
+        ],
+        "exists": false
+      },
+      {
+        "name": "kimi-k2.5",
+        "models": [
+          "cu/kimi-k2.5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "gemini-3-flash-preview",
+        "models": [
+          "cu/gemini-3-flash-preview"
+        ],
+        "exists": false
+      },
+      {
+        "name": "gpt-5.2",
+        "models": [
+          "cu/gpt-5.2"
+        ],
+        "exists": false
+      },
+      {
+        "name": "gpt-5.3-codex",
+        "models": [
+          "cu/gpt-5.3-codex"
+        ],
+        "exists": false
+      }
+    ],
+    "claude": [
+      {
+        "name": "claude-opus-5-5",
+        "models": [
+          "cc/claude-opus-5-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-opus-5",
+        "models": [
+          "cc/claude-opus-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-fable-5-1",
+        "models": [
+          "cc/claude-fable-5-1"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-fable-5",
+        "models": [
+          "cc/claude-fable-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-sonnet-5-5",
+        "models": [
+          "cc/claude-sonnet-5-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-sonnet-5",
+        "models": [
+          "cc/claude-sonnet-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "claude-haiku-4-5-20251001",
+        "models": [
+          "cc/claude-haiku-4-5-20251001"
+        ],
+        "exists": false
+      },
+      {
+        "name": "fable",
+        "models": [
+          "cc/claude-fable-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "opus",
+        "models": [
+          "cc/claude-opus-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "sonnet",
+        "models": [
+          "cc/claude-sonnet-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "haiku",
+        "models": [
+          "cc/claude-haiku-4-5-20251001"
+        ],
+        "exists": false
+      },
+      {
+        "name": "default",
+        "models": [
+          "cc/claude-sonnet-5"
+        ],
+        "exists": false
+      },
+      {
+        "name": "opusplan",
+        "models": [
+          "cc/claude-opus-5"
+        ],
+        "exists": false
+      }
+    ]
+  }
+}

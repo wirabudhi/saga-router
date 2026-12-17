@@ -1,26 +1,64 @@
 [workspace]
-resolver = "3"
-members = ["crates/*"]
+resolver = "2"
+members = [
+    "crates/saga-server",
+    "crates/saga-db",
+    "crates/saga-config",
+    "crates/saga-auth",
+    "crates/saga-core",
+]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 license = "MIT"
 repository = "https://github.com/wirabudhi/saga-router"
 
 [workspace.dependencies]
-anyhow = "1"
-async-trait = "0.1"
-axum = "0.8"
-bytes = "1"
-futures = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+# Async runtime + HTTP
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "fs"] }
+axum = { version = "0.8", features = ["json"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-tokio = { version = "1", features = ["full"] }
-toml = "0.8"
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+
+# Upstream HTTP client + streaming (docs/07 §2: reqwest + eventsource-stream + futures).
+# rustls only — no OpenSSL, keeps the release binary small (docs/07 §4).
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures = "0.3"
+bytes = "1"
+eventsource-stream = "0.2"
+async-trait = "0.1"
+
+# DB
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Auth (HMAC-SHA256 for the `sk-{machineId}-{keyId}-{crc8}` key checksum)
+hmac = "0.13"
+sha2 = "0.11"
+# Header types shared by `saga-auth` and `axum` (same crate instance, so
+# `axum::http::HeaderMap` is accepted directly).
+http = "1"
+
+# Config/caching
+arc-swap = "1"
+figment = { version = "0.10", features = ["env"] }
+
+# Observability
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Internal crates
+saga-db = { path = "crates/saga-db" }
+saga-config = { path = "crates/saga-config" }
+saga-auth = { path = "crates/saga-auth" }
 saga-core = { path = "crates/saga-core" }
-saga-providers = { path = "crates/saga-providers" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
