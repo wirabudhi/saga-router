@@ -50,6 +50,15 @@ async fn upstream(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderM
         "cn-nofinish" => sse(vec![
             json!({"id": "c", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ni hao"}, "finish_reason": ""}]}),
         ]),
+        "empty" if stream => sse(vec![
+            json!({"id": "e", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "hmm"}}]}),
+            json!({"id": "e", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+        ]),
+        "empty" => axum::Json(json!({
+            "id": "e", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": null}]
+        }))
+        .into_response(),
         _ if stream => sse(vec![
             json!({"id": "s1", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hel"}}]}),
             json!({"id": "s1", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"content": "lo"}, "finish_reason": "stop"}]}),

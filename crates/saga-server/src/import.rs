@@ -11,7 +11,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
-use saga_config::{Account, Combo, Config, Model, Provider, ProviderKind};
+use saga_config::{Account, Combo, ComboStrategy, Config, Model, Provider, ProviderKind};
 use saga_store::Store;
 
 /// Models offered for a CodeBuddy provider when the import finds none.
@@ -119,6 +119,7 @@ struct Node {
     name: String,
     prefix: Option<String>,
     base_url: Option<String>,
+    api_type: Option<String>,
 }
 
 /// Build a config (and import keys into `store`) from a 9router database.
@@ -147,6 +148,7 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
                     name: name.unwrap_or_default(),
                     prefix: str_at(&data, "/prefix").map(str::to_string),
                     base_url: str_at(&data, "/baseUrl").map(str::to_string),
+                    api_type: str_at(&data, "/apiType").map(str::to_string),
                 },
             );
         }
@@ -200,6 +202,19 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
                     }
                 },
             };
+        if kind == ProviderKind::Openai {
+            // 9router sends these to `/responses`; Saga Router only speaks Chat Completions.
+            let api_type = str_at(&data, "/providerSpecificData/apiType")
+                .filter(|t| *t == "chat" || *t == "responses")
+                .map(str::to_string)
+                .or_else(|| nodes.get(provider_name.as_str()).and_then(|n| n.api_type.clone()))
+                .unwrap_or_else(|| if provider_name.contains("responses") { "responses".into() } else { "chat".into() });
+            if api_type == "responses" && !report.notes.iter().any(|n| n.starts_with(&format!("{id:?} used the Responses API"))) {
+                report.notes.push(format!(
+                    "{id:?} used the Responses API in 9router; Saga Router calls /chat/completions, so check that the endpoint serves it"
+                ));
+            }
+        }
         if kind == ProviderKind::Openai && base_url.is_none() {
             report.notes.push(format!("skipped an account of {id:?}: no base URL"));
             continue;
@@ -298,6 +313,22 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
         }
     }
 
+    // Combo strategy from 9router settings: per-combo, else the global default.
+    let settings = if has_table(&db, "settings") {
+        db.query_row("SELECT data FROM settings WHERE id = 1", [], |r| r.get::<_, Option<String>>(0))
+            .ok()
+            .map(json_col)
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let global_strategy = str_at(&settings, "/comboStrategy").unwrap_or("fallback").to_string();
+    let sticky = settings
+        .get("comboStickyRoundRobinLimit")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .filter(|n| *n > 1)
+        .map(|n| n.min(u32::MAX as u64) as u32);
+
     // Combos.
     let mut combos = Vec::new();
     if has_table(&db, "combos") {
@@ -330,7 +361,20 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
                 report.notes.push(format!("skipped combo {name:?}: none of its models were imported"));
                 continue;
             }
-            combos.push(Combo { name, models: entries });
+            let wanted = settings
+                .pointer(&format!("/comboStrategies/{}/fallbackStrategy", name.replace('~', "~0").replace('/', "~1")))
+                .and_then(Value::as_str)
+                .unwrap_or(&global_strategy);
+            let strategy = match wanted {
+                "round-robin" => ComboStrategy::RoundRobin,
+                "fallback" => ComboStrategy::Fallback,
+                other => {
+                    report.notes.push(format!("combo {name:?}: strategy {other:?} is not supported; using fallback"));
+                    ComboStrategy::Fallback
+                }
+            };
+            let sticky_limit = if strategy == ComboStrategy::RoundRobin { sticky } else { None };
+            combos.push(Combo { name, models: entries, strategy, sticky_limit });
         }
     }
 

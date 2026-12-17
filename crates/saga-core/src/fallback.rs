@@ -10,6 +10,8 @@ pub const BACKOFF_MAX_LEVEL: u32 = 15;
 pub const TRANSIENT_COOLDOWN_MS: u64 = 30_000;
 /// Cooldown after an auth/billing/not-found answer (401/402/403/404).
 pub const AUTH_COOLDOWN_MS: u64 = 120_000;
+/// Short cooldown for a refusal that usually clears quickly.
+pub const SHORT_COOLDOWN_MS: u64 = 5_000;
 /// Upper bound for a provider-announced reset time.
 pub const MAX_RATE_LIMIT_COOLDOWN_MS: u64 = 1_800_000;
 
@@ -36,30 +38,38 @@ enum Action {
     Cooldown(u64),
 }
 
-/// Error text that means "this account is out of capacity", whatever the status.
+/// Error text that means "this account cannot serve this now", whatever the
+/// status. Checked in order, before the status rules.
 const TEXT_RULES: &[(&str, Action)] = &[
+    ("no credentials", Action::Cooldown(AUTH_COOLDOWN_MS)),
+    ("request not allowed", Action::Cooldown(SHORT_COOLDOWN_MS)),
+    ("improperly formed request", Action::Cooldown(AUTH_COOLDOWN_MS)),
     ("rate limit", Action::Backoff),
     ("too many requests", Action::Backoff),
+    ("rate_limit_exceeded", Action::Backoff),
+    ("tokens per minute", Action::Backoff),
+    ("requests per minute", Action::Backoff),
+    ("exceeded your current quota", Action::Backoff),
     ("quota exceeded", Action::Backoff),
     ("insufficient credit", Action::Backoff),
     ("credit balance is too low", Action::Backoff),
-    ("overloaded", Action::Backoff),
     ("capacity", Action::Backoff),
-    ("no credentials", Action::Cooldown(AUTH_COOLDOWN_MS)),
+    ("overloaded", Action::Backoff),
 ];
 
-/// CodeBuddy-only texts: the gateway rejects a whole account this way.
-const CODEBUDDY_TEXT_RULES: &[(&str, Action)] = &[
+/// CodeBuddy international only: its gateway rejects a whole account this way.
+const CODEBUDDY_INTL_TEXT_RULES: &[(&str, Action)] = &[
     ("request illegal", Action::Backoff),
     ("conversation id missing", Action::Backoff),
 ];
 
 /// Classify an upstream failure. `status` is 0 for transport errors.
-pub fn decide(status: u16, error_text: &str, backoff_level: u32, codebuddy: bool) -> Decision {
+/// `codebuddy_intl` turns on the CodeBuddy international text rules.
+pub fn decide(status: u16, error_text: &str, backoff_level: u32, codebuddy_intl: bool) -> Decision {
     let text = error_text.to_lowercase();
-    let rules = TEXT_RULES
+    let rules = if codebuddy_intl { CODEBUDDY_INTL_TEXT_RULES } else { &[] }
         .iter()
-        .chain(if codebuddy { CODEBUDDY_TEXT_RULES } else { &[] }.iter());
+        .chain(TEXT_RULES.iter());
     for (needle, action) in rules {
         if text.contains(needle) {
             return apply(action, backoff_level);
@@ -124,6 +134,17 @@ mod tests {
         assert!(decide(400, "Quota exceeded for today", 0, false).fallback);
         assert!(!decide(400, "Request illegal", 0, false).fallback);
         assert!(decide(400, "Request illegal", 0, true).fallback);
+    }
+
+    #[test]
+    fn newer_text_rules() {
+        for s in ["Rate_limit_exceeded", "Limit 30000 tokens per minute", "50 requests per minute",
+                  "You exceeded your current quota"] {
+            let d = decide(400, s, 0, false);
+            assert!(d.fallback && d.backoff_level == 1, "{s}");
+        }
+        assert_eq!(decide(400, "Request not allowed", 0, false).cooldown_ms, SHORT_COOLDOWN_MS);
+        assert_eq!(decide(400, "Improperly formed request.", 0, false).cooldown_ms, AUTH_COOLDOWN_MS);
     }
 
     #[test]

@@ -9,10 +9,11 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
-use saga_config::{Account, Strategy};
+use saga_config::{Account, ComboStrategy, Strategy, Target};
 use saga_core::fallback::{self, Decision};
 use saga_core::quirks::codebuddy;
-use saga_core::sse::{self, Usage};
+use saga_core::shape::{self, Thinking};
+use saga_core::sse::{self, PeekOutcome, Usage};
 use saga_core::time::{now_ms, utc_day};
 use saga_core::{build_request, CoreError, ProviderKind};
 use saga_store::Cooldown;
@@ -92,9 +93,9 @@ fn mark_failure(state: &Shared, a: &Attempt<'_>, kind: ProviderKind, err: &CoreE
     let decision = match &limit {
         Some(l) => match l.cooldown_ms(now) {
             Some(ms) => Decision { fallback: true, cooldown_ms: ms, backoff_level: 0 },
-            None => fallback::decide(429, &text, level, true),
+            None => fallback::decide(429, &text, level, kind == ProviderKind::CodeBuddyIntl),
         },
-        None => fallback::decide(status, &text, level, kind.codebuddy().is_some()),
+        None => fallback::decide(status, &text, level, kind == ProviderKind::CodeBuddyIntl),
     };
     if decision.cooldown_ms > 0 {
         let model = if (401..=403).contains(&status) { ALL_MODELS } else { a.model };
@@ -122,6 +123,54 @@ enum Outcome {
     Done(Response),
     /// This account failed; the decision says whether to try the next one.
     Failed(CoreError, Decision),
+    /// A combo model answered 200 with nothing in it: try the next model.
+    Empty(String),
+}
+
+/// One combo entry or plain request, resolved, with its thinking override.
+struct Planned {
+    target: Target,
+    thinking: Option<Thinking>,
+}
+
+/// Targets for what the client asked, in the order to try them, and whether
+/// this is a combo (combos fall through on empty answers).
+fn plan(state: &Shared, requested: &str, body: &Value) -> (Vec<Planned>, bool) {
+    let (base, thinking) = shape::split_thinking_suffix(requested);
+    let Some((index, combo)) = state.config.combo(base) else {
+        let targets = state.config.resolve_entry(base);
+        return (targets.into_iter().map(|target| Planned { target, thinking: thinking.clone() }).collect(), false);
+    };
+    let mut entries: Vec<&str> = combo.models.iter().map(String::as_str).collect();
+    if combo.strategy == ComboStrategy::RoundRobin {
+        let start = state.health.combo_start(index, entries.len(), combo.sticky_limit.unwrap_or(1));
+        entries.rotate_left(start);
+    }
+    let mut planned: Vec<Planned> = entries
+        .into_iter()
+        .flat_map(|entry| {
+            let (m, t) = shape::split_thinking_suffix(entry);
+            let t = t.or_else(|| thinking.clone());
+            state.config.resolve_entry(m).into_iter().map(move |target| Planned { target, thinking: t.clone() })
+        })
+        .collect();
+    // Images in the request: models that can read them go first (stable).
+    if shape::wants_vision(body) {
+        planned.sort_by_key(|p| !shape::model_has_vision(&p.target.upstream_model));
+    }
+    (planned, true)
+}
+
+/// The client body as this target should receive it.
+fn shape_for(kind: ProviderKind, model: &str, client_body: &Value, client_stream: bool, thinking: Option<Thinking>) -> Value {
+    let mut body = client_body.clone();
+    shape::apply_thinking(kind, model, &mut body, thinking);
+    shape::inject_reasoning_content(model, &mut body);
+    if kind == ProviderKind::OpenAi {
+        shape::drop_stream_options_unless_streaming(&mut body, client_stream);
+        shape::json_schema_to_prompt(&mut body);
+    }
+    body
 }
 
 pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
@@ -137,8 +186,8 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
     };
     let client_stream = client_body.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
-    let targets = state.config.resolve(&requested);
-    if targets.is_empty() {
+    let (planned, is_combo) = plan(&state, &requested, &client_body);
+    if planned.is_empty() {
         return error_response(
             StatusCode::NOT_FOUND,
             "model_not_found",
@@ -150,10 +199,13 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
     let mut last_error: Option<CoreError> = None;
     let mut earliest_free: Option<i64> = None;
 
-    for target in &targets {
+    for (i, Planned { target, thinking }) in planned.iter().enumerate() {
         let provider = &state.config.providers[target.provider];
         let kind = kind_of(provider.kind);
-        for account in ordered_accounts(&state, target.provider) {
+        // Combos move on from an empty answer unless this is the last model.
+        let check_empty = is_combo && i + 1 < planned.len();
+        let shaped = shape_for(kind, &target.upstream_model, &client_body, client_stream, thinking.clone());
+        'accounts: for account in ordered_accounts(&state, target.provider) {
             let attempt = Attempt { provider_id: &provider.id, account: &account.name, model: &target.upstream_model };
             if let Some(until) = state.health.resting_until(&provider.id, &account.name, &target.upstream_model, now_ms()) {
                 earliest_free = Some(earliest_free.map_or(until, |e| e.min(until)));
@@ -170,20 +222,25 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
                     provider.base_url.as_deref(),
                     Some(&token),
                     &target.upstream_model,
-                    &client_body,
+                    &shaped,
                     client_stream,
                 );
                 let (spec, upstream_body) = match request {
                     Ok(r) => r,
                     Err(e) => return core_error_response(&e),
                 };
-                match try_once(&state, &attempt, kind, &spec, &upstream_body, client_stream).await {
+                match try_once(&state, &attempt, kind, &spec, &upstream_body, client_stream, check_empty).await {
                     Outcome::Done(resp) => {
                         tracing::info!(
                             model = %requested, target = %target.display, account = %account.name,
                             status = resp.status().as_u16(), ms = started.elapsed().as_millis() as u64, "chat"
                         );
                         return resp;
+                    }
+                    Outcome::Empty(reason) => {
+                        tracing::warn!(target = %target.display, account = %account.name, "empty answer ({reason}); trying the next model");
+                        last_error = Some(CoreError::Protocol(format!("empty generation ({reason})")));
+                        break 'accounts;
                     }
                     Outcome::Failed(err, decision) => {
                         // An expired OAuth token: renew it and retry this account once.
@@ -240,6 +297,7 @@ async fn try_once(
     spec: &saga_core::RequestSpec,
     body: &Value,
     client_stream: bool,
+    check_empty: bool,
 ) -> Outcome {
     let fail = |err: CoreError| {
         let decision = mark_failure(state, attempt, kind, &err);
@@ -260,6 +318,16 @@ async fn try_once(
     }
 
     if client_stream {
+        if check_empty {
+            let (outcome, replay) = sse::peek_for_content(stream, sse::PEEK_DEADLINE).await;
+            stream = replay;
+            if let PeekOutcome::Empty(finish) = outcome {
+                if !sse::is_no_retry_finish(finish.as_deref()) {
+                    record_usage(state, attempt, false, None);
+                    return Outcome::Empty(finish.unwrap_or_else(|| "no content".into()));
+                }
+            }
+        }
         // Committed: from here a failure can only end the stream.
         mark_success(state, attempt);
         let st = state.clone();
@@ -288,6 +356,10 @@ async fn try_once(
         }
     };
     match completion {
+        Ok(json) if check_empty && shape::is_zero_content(&json) => {
+            record_usage(state, attempt, false, None);
+            Outcome::Empty("no content".into())
+        }
         Ok(json) => {
             mark_success(state, attempt);
             record_usage(state, attempt, true, Usage::from_json(&json));

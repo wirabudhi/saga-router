@@ -319,6 +319,90 @@ impl Drop for UsageTap {
     }
 }
 
+// ── Peek: did a stream produce anything? ────────────────────────────────────
+
+/// How long to wait for the first content before committing to a stream.
+pub const PEEK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeekOutcome {
+    /// Text or a tool call arrived (or the deadline passed): send it.
+    Content,
+    /// The stream ended without content; `finish_reason` if one was sent.
+    Empty(Option<String>),
+}
+
+/// A chunk counts as content if it carries answer text or a tool call.
+/// Role-only frames and reasoning do not.
+fn line_has_content(v: &Value, finish: &mut Option<String>) -> bool {
+    let mut content = false;
+    for c in v.get("choices").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(fr) = c.get("finish_reason").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            *finish = Some(fr.to_string());
+        }
+        let Some(d) = c.get("delta").or_else(|| c.get("message")) else { continue };
+        content |= match d.get("content") {
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        content |= d.get("tool_calls").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+        content |= d.get("output_text").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    }
+    content
+}
+
+/// Read a stream until it shows content, ends, or `deadline` passes. Returns
+/// the verdict and a stream that replays everything read, then the rest.
+pub async fn peek_for_content(mut body: ByteStream, deadline: std::time::Duration) -> (PeekOutcome, ByteStream) {
+    let mut head: Vec<Result<Bytes, CoreError>> = Vec::new();
+    let mut lines = Lines::default();
+    let mut finish = None;
+    let started = tokio::time::Instant::now();
+    let outcome = loop {
+        let left = deadline.saturating_sub(started.elapsed());
+        let next = match tokio::time::timeout(left, body.next()).await {
+            Err(_) => break PeekOutcome::Content, // deadline: commit, as upstream does
+            Ok(n) => n,
+        };
+        match next {
+            None => {
+                if let Some(rest) = lines.rest() {
+                    if data_json(&rest).is_some_and(|v| line_has_content(&v, &mut finish)) {
+                        break PeekOutcome::Content;
+                    }
+                }
+                break PeekOutcome::Empty(finish.clone());
+            }
+            Some(Err(e)) => {
+                head.push(Err(e));
+                break PeekOutcome::Empty(finish.clone());
+            }
+            Some(Ok(chunk)) => {
+                lines.push(&chunk);
+                head.push(Ok(chunk));
+                let mut saw = false;
+                while let Some(line) = lines.next_line() {
+                    if let Some(v) = data_json(&line) {
+                        saw |= line_has_content(&v, &mut finish);
+                    }
+                }
+                if saw {
+                    break PeekOutcome::Content;
+                }
+            }
+        }
+    };
+    let replay: ByteStream = Box::new(futures::stream::iter(head).chain(body));
+    (outcome, replay)
+}
+
+/// Empty answers with this finish reason are final (a content filter would
+/// block the next model too).
+pub fn is_no_retry_finish(finish: Option<&str>) -> bool {
+    finish.is_some_and(|f| f.eq_ignore_ascii_case("content_filter"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +492,41 @@ mod tests {
             *seen.lock().unwrap(),
             Some(Some(Usage { prompt_tokens: 7, completion_tokens: 1 }))
         );
+    }
+
+    #[tokio::test]
+    async fn peek_replays_everything_after_content() {
+        let parts = [
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        let (outcome, replay) = peek_for_content(stream_of(&parts), PEEK_DEADLINE).await;
+        assert_eq!(outcome, PeekOutcome::Content);
+        let out: Vec<Bytes> = replay.map(|r| r.unwrap()).collect().await;
+        assert_eq!(out.concat(), parts.concat().as_bytes());
+    }
+
+    #[tokio::test]
+    async fn peek_flags_empty_streams_and_their_finish() {
+        let parts = [
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"x\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+        ];
+        let (outcome, _) = peek_for_content(stream_of(&parts), PEEK_DEADLINE).await;
+        assert_eq!(outcome, PeekOutcome::Empty(Some("content_filter".into())));
+        assert!(is_no_retry_finish(Some("content_filter")));
+        assert!(!is_no_retry_finish(Some("stop")));
+        let (outcome, _) = peek_for_content(stream_of(&["data: [DONE]\n\n"]), PEEK_DEADLINE).await;
+        assert_eq!(outcome, PeekOutcome::Empty(None));
+    }
+
+    #[tokio::test]
+    async fn peek_commits_at_the_deadline() {
+        let slow: ByteStream = Box::new(futures::stream::pending());
+        let (outcome, _) = peek_for_content(slow, std::time::Duration::from_millis(20)).await;
+        assert_eq!(outcome, PeekOutcome::Content);
     }
 
     #[tokio::test]

@@ -11,6 +11,4 @@ futures = { workspace = true }
 bytes = { workspace = true }
 regex = { workspace = true }
 uuid = { workspace = true }
-
-[dev-dependencies]
 tokio = { workspace = true }

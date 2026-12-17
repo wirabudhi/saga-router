@@ -12,6 +12,7 @@
 pub mod error;
 pub mod fallback;
 pub mod quirks;
+pub mod shape;
 pub mod sse;
 pub mod time;
 pub mod upstream;

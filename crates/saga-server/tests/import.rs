@@ -21,12 +21,14 @@ fn legacy_db(path: &PathBuf) {
         CREATE TABLE providerNodes (id TEXT PRIMARY KEY, type TEXT, name TEXT, data TEXT, createdAt TEXT, updatedAt TEXT);
         CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT, kind TEXT, models TEXT, createdAt TEXT, updatedAt TEXT);
         CREATE TABLE kv (scope TEXT, key TEXT, value TEXT, PRIMARY KEY (scope, key));
+        CREATE TABLE settings (id INTEGER PRIMARY KEY, data TEXT);
+        INSERT INTO settings VALUES (1, '{"comboStrategy":"fallback","comboStickyRoundRobinLimit":3,"comboStrategies":{"smart":{"fallbackStrategy":"round-robin"}}}');
         CREATE TABLE apiKeys (id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT, machineId TEXT, isActive INTEGER DEFAULT 1,
             createdAt TEXT NOT NULL, accessRestricted INTEGER DEFAULT 0, accessAllow TEXT);
 
         INSERT INTO providerNodes VALUES
           ('openai-compatible-chat-111', 'openai-compatible', 'Lyber AI', '{"prefix":"lyber","baseUrl":"https://lyber.example/v1","apiType":"chat"}', 't', 't'),
-          ('openai-compatible-chat-222', 'openai-compatible', 'River', '{"prefix":"river","baseUrl":"https://river.example/v1"}', 't', 't'),
+          ('openai-compatible-chat-222', 'openai-compatible', 'River', '{"prefix":"river","baseUrl":"https://river.example/v1","apiType":"responses"}', 't', 't'),
           ('anthropic-compatible-333', 'anthropic-compatible', 'Claude Proxy', '{"prefix":"cp","baseUrl":"https://cp.example"}', 't', 't');
 
         INSERT INTO providerConnections VALUES
@@ -96,6 +98,8 @@ fn imports_providers_accounts_models_combos_and_keys() {
 
     assert_eq!(cfg.combos.len(), 1);
     assert_eq!(cfg.combos[0].models, vec!["cbcn/glm-5.2", "lyber/gpt-x", "river/r1"]);
+    assert_eq!(cfg.combos[0].strategy, saga_config::ComboStrategy::RoundRobin, "per-combo strategy from settings");
+    assert_eq!(cfg.combos[0].sticky_limit, Some(3));
 
     // Old clients keep working: same key, same model names.
     assert!(store.verify_key("sk-legacy-omp-key-000000000000", 1).unwrap().is_some());
@@ -109,6 +113,8 @@ fn imports_providers_accounts_models_combos_and_keys() {
     assert!(notes.contains("\"qoder\""), "{notes}");
     assert!(notes.contains("claude-only"), "{notes}");
     assert!(notes.contains("model restrictions"), "{notes}");
+    assert!(notes.contains("\"river\" used the Responses API"), "{notes}");
+    assert!(!notes.contains("\"lyber\" used the Responses API"), "{notes}");
     assert!(!notes.contains("cb-token-1") && !notes.contains("lyber-key"), "no secrets in the report");
     assert!(lyber.accounts.iter().all(|a| a.refresh_token.is_none()));
     assert!(!report.to_string().contains("sk-legacy"), "no keys in the report");

@@ -12,7 +12,8 @@ web: konfigurasi lewat satu file `config.toml` dan perintah CLI.
 | `POST /v1/chat/completions` (stream + non-stream), `GET /v1/models`, `GET /health` | ✅ |
 | Provider OpenAI-compatible apa pun (`base_url` + API key) | ✅ |
 | CodeBuddy CN + intl (header IDE, bentuk pesan, normalisasi stream CN, error 6004 → istirahat sampai jam reset) | ✅ |
-| Combo: daftar model yang dicoba berurutan | ✅ |
+| Combo: `fallback` (berurutan) atau `round-robin` (dengan `sticky_limit`); jawaban kosong pindah ke model berikutnya; request bergambar didahulukan ke model vision | ✅ |
+| Normalisasi request: `reasoning_content` placeholder untuk DeepSeek/Kimi, level thinking per keluarga model, sufiks `model(high)` | ✅ |
 | Fallback akun: `priority` atau `round-robin`, cooldown per model, backoff eksponensial | ✅ |
 | API key klien disimpan sebagai hash SHA-256 | ✅ |
 | Usage harian per provider/akun/model (`saga-router usage`) | ✅ |
@@ -97,22 +98,45 @@ models = ["glm-5.2"]
 
 [[combos]]
 name = "smart"
-models = ["cbcn/glm-5.2", "lyber/model-a"]
+models = ["cbcn/glm-5.2", "lyber/model-a"]   # entri bisa diberi level: "cbcn/glm-5.2(high)"
+# strategy = "round-robin"   # default "fallback"
+# sticky_limit = 3           # round-robin: jumlah request per model sebelum gantian
 ```
 
 Nama model dari klien bisa berupa `provider/model`, nama combo, atau nama model saja (dicoba
 di setiap provider yang mencantumkannya). `provider/model` yang tidak ada di daftar `models`
 tetap diteruskan apa adanya.
 
+Level thinking bisa ditulis di nama model: `lyber/m1(high)`, `cbcn/deepseek-v4-pro(off)`, atau
+budget token `kimi-k2.6(8000)`. Bentuk thinking dari klien (`reasoning_effort`, `reasoning.effort`,
+`thinking`, `enable_thinking`) diubah ke bentuk yang diminta keluarga modelnya:
+
+| Keluarga | Yang dikirim ke upstream |
+|---|---|
+| DeepSeek / MiMo | `thinking: {type: enabled\|disabled}` + `reasoning_effort` `high`/`max` (atau `low` kalau model mendukung) |
+| Kimi | `reasoning_effort` (`auto`→`high`, `minimal`→`low`, `xhigh`→`max`); `off` → `thinking: disabled` |
+| GLM | `thinking: enabled` + `reasoning_effort` `low`/`high`/`max` (GLM-5.2 ke atas); `off` → `enable_thinking: false` |
+| MiniMax | `thinking: {type: adaptive\|disabled}` |
+| Lainnya | `reasoning_effort`; `max`/`ultra` diturunkan ke `xhigh` kecuali model mendukungnya |
+
+Model yang tidak bisa mematikan thinking (mis. GLM-5.3, Kimi K3) mendapat level terendah
+sebagai ganti `off`. Request tanpa permintaan thinking tidak diubah. Untuk provider
+OpenAI-compatible, `stream_options` dibuang pada request non-stream dan `response_format`
+`json_schema` diubah menjadi instruksi di system prompt + `json_object`.
+
 Saat request gagal:
 
 | Error | Akibat |
 |---|---|
-| 429, "rate limit", "quota exceeded", dll. | Akun istirahat untuk model itu (2 s, 4 s, 8 s … maks 5 menit), lalu coba akun berikutnya |
+| 429, "rate limit", "tokens per minute", "exceeded your current quota", dll. | Akun istirahat untuk model itu (2 s, 4 s, 8 s … maks 5 menit), lalu coba akun berikutnya |
+| "request not allowed" | Akun istirahat 5 detik |
+| "improperly formed request", "no credentials" | Akun istirahat 2 menit |
 | 401/402/403/404 | Akun istirahat 2 menit untuk semua model, lalu coba akun berikutnya |
 | 5xx, timeout, koneksi gagal | Akun istirahat 30 detik, lalu coba akun berikutnya |
 | CodeBuddy 6004 | Akun istirahat sampai jam reset (maks 30 menit) |
+| CodeBuddy intl "request illegal" / "conversation id missing" | Backoff seperti rate limit |
 | 4xx lain (mis. konteks terlalu panjang) | Langsung dikembalikan ke klien, tanpa fallback |
+| 200 tanpa isi (di combo) | Pindah ke model berikutnya tanpa mengistirahatkan akun; stream "diintip" sampai ada teks/tool call (maks 45 detik) |
 
 Kalau semua akun sedang istirahat, klien menerima 429 dengan header `Retry-After`.
 

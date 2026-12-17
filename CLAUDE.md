@@ -20,8 +20,9 @@ cargo run -p saga-server --bin saga-router -- check
 ## Arsitektur
 
 - `saga-core` murni (tanpa disk/config): `upstream` (bangun + kirim request), `sse`
-  (fold stream ke JSON, tap usage), `fallback` (keputusan fallback + cooldown),
-  `quirks/codebuddy`.
+  (fold stream ke JSON, tap usage, peek jawaban kosong), `fallback` (keputusan fallback +
+  cooldown), `shape` (normalisasi request: thinking per keluarga model, placeholder
+  `reasoning_content`, `stream_options`, `json_schema`, deteksi vision), `quirks/codebuddy`.
 - `saga-config`: `config.toml` (provider, akun, combo, server) + resolusi nama model.
 - `saga-store`: `state.sqlite` (API key ter-hash, cooldown, usage). Migrasi via
   `PRAGMA user_version`; tambahkan migrasi baru di akhir array, jangan ubah yang lama.

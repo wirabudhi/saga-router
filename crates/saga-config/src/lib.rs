@@ -17,6 +17,8 @@
 //! [[combos]]
 //! name = "smart"
 //! models = ["cbcn/glm-5.2", "lyber/model-a"]
+//! strategy = "round-robin"   # default "fallback"
+//! sticky_limit = 3           # round-robin: requests per model before moving on
 //! ```
 //!
 //! Clients ask for `provider/model`, a combo name, or a bare model name
@@ -228,8 +230,37 @@ impl Account {
 #[serde(deny_unknown_fields)]
 pub struct Combo {
     pub name: String,
-    /// Tried in order until one answers.
+    /// Tried in order until one answers. An entry may carry a thinking level:
+    /// `"cbcn/glm-5.2(high)"`.
     pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_default_combo_strategy")]
+    pub strategy: ComboStrategy,
+    /// Round-robin only: requests sent to one model before moving to the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComboStrategy {
+    /// Always start with the first model.
+    #[default]
+    Fallback,
+    /// Start each request one model further along (still falls back).
+    RoundRobin,
+}
+
+fn is_default_combo_strategy(s: &ComboStrategy) -> bool {
+    *s == ComboStrategy::Fallback
+}
+
+/// `"glm-5.2(high)"` → `"glm-5.2"`: drop a trailing thinking level.
+pub fn strip_thinking_suffix(model: &str) -> &str {
+    let t = model.trim_end();
+    match t.strip_suffix(')').and_then(|s| s.rfind('(').map(|i| (s, i))) {
+        Some((s, i)) if !s[i + 1..].contains(['(', ')']) && !s[i + 1..].trim().is_empty() => s[..i].trim_end(),
+        _ => model,
+    }
 }
 
 /// One place a request can go.
@@ -330,8 +361,11 @@ impl Config {
             if c.models.is_empty() {
                 return err(format!("combo {:?} has no models", c.name));
             }
-            for m in &c.models {
-                if self.combos.iter().any(|o| &o.name == m) {
+            if c.sticky_limit == Some(0) {
+                return err(format!("combo {:?}: sticky_limit must be at least 1", c.name));
+            }
+            for m in c.models.iter().map(|m| strip_thinking_suffix(m)) {
+                if self.combos.iter().any(|o| o.name == m) {
                     return err(format!("combo {:?}: combos cannot contain combos ({m:?})", c.name));
                 }
                 if self.resolve_model(m).is_empty() {
@@ -376,6 +410,19 @@ impl Config {
                 })
             })
             .collect()
+    }
+
+    /// The combo with this name, and its index.
+    pub fn combo(&self, name: &str) -> Option<(usize, &Combo)> {
+        self.combos.iter().enumerate().find(|(_, c)| c.name == name.trim())
+    }
+
+    /// Targets for one model name or combo entry (no combos), skipping
+    /// disabled providers.
+    pub fn resolve_entry(&self, model: &str) -> Vec<Target> {
+        let mut t = self.resolve_model(model.trim());
+        t.retain(|t| self.providers[t.provider].enabled);
+        t
     }
 
     /// Resolve what a client asked for into targets, in fallback order.
@@ -455,7 +502,9 @@ require_api_key = true # create one with: saga-router keys create <name>
 
 # [[combos]]
 # name = "smart"
-# models = ["cbcn/glm-5.2", "lyber/model-a"]
+# models = ["cbcn/glm-5.2", "lyber/model-a"]   # an entry may add a level: "cbcn/glm-5.2(high)"
+# strategy = "fallback"        # or "round-robin" (start one model further each request)
+# sticky_limit = 1             # round-robin: requests per model before moving on
 "#;
 
 #[cfg(test)]
@@ -535,6 +584,18 @@ models = ["cbcn/glm-5.2", "lyber/fast"]
         let c = Config::parse(SAMPLE).unwrap();
         let t: Vec<_> = c.resolve("smart").into_iter().map(|t| t.display).collect();
         assert_eq!(t, vec!["cbcn/glm-5.2", "lyber/fast"]);
+    }
+
+    #[test]
+    fn combo_options() {
+        let c = Config::parse(&format!("{SAMPLE}\n[[combos]]\nname='rr'\nmodels=['m1(high)', 'cbcn/glm-5.2']\nstrategy='round-robin'\nsticky_limit=2\n")).unwrap();
+        let (i, combo) = c.combo("rr").unwrap();
+        assert_eq!((i, combo.strategy, combo.sticky_limit), (1, ComboStrategy::RoundRobin, Some(2)));
+        assert_eq!(c.combo("smart").unwrap().1.strategy, ComboStrategy::Fallback);
+        assert!(Config::parse(&format!("{SAMPLE}\n[[combos]]\nname='z'\nmodels=['m1']\nsticky_limit=0\n")).is_err());
+        assert_eq!(strip_thinking_suffix("a/b(high)"), "a/b");
+        assert_eq!(strip_thinking_suffix("a/b"), "a/b");
+        assert_eq!(strip_thinking_suffix("a(b)c"), "a(b)c");
     }
 
     #[test]
