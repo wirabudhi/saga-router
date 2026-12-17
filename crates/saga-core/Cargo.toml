@@ -9,9 +9,6 @@ serde_json = { workspace = true }
 reqwest = { workspace = true }
 futures = { workspace = true }
 bytes = { workspace = true }
-eventsource-stream = { workspace = true }
-async-trait = { workspace = true }
-tracing = { workspace = true }
 regex = { workspace = true }
 uuid = { workspace = true }
 

@@ -1,9 +1,6 @@
 # Rust
 /target
 
-# Dashboard bundle (built output, never committed)
-/ui/dist
-
 # Local data / secrets
 .env
 *.sqlite

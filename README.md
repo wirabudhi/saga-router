@@ -1,52 +1,126 @@
 # Saga Router
 
-Gateway LLM OpenAI-compatible dalam **satu binary Rust**. Saga Router adalah rewrite
-ramping dari [9router](https://github.com/decolua/9router) (MIT): satu endpoint `/v1/*`,
-combo model, fallback antar akun dengan cooldown/backoff, dan pencatatan usage.
+Gateway LLM OpenAI-compatible dalam **satu binary Rust** (sekitar 6 MB, RAM sekitar 7 MB).
+Fiturnya: satu endpoint `/v1/chat/completions`, combo model, fallback antar akun dengan
+cooldown/backoff, dan pencatatan usage. Tanpa Node.js, tanpa runtime lain, tanpa dashboard
+web: konfigurasi lewat satu file `config.toml` dan perintah CLI.
 
-Repo ini **100% Rust**. Tidak ada Node.js, Next.js, atau JavaScript di runtime maupun build.
+## Fitur
 
-## Status
-
-| Bagian | Status |
+| | |
 |---|---|
-| `/v1/chat/completions`, `/v1/messages`, `/v1/models` (stream + non-stream) | ✅ |
-| Combo fallback + account fallback (aturan error & backoff paritas dengan 9router) | ✅ |
-| Baca/tulis `data.sqlite` milik 9router (drop-in, tanpa migrasi) | ✅ |
-| Validasi API key format 9router (`sk-{machineId}-{keyId}-{crc8}`) | ✅ |
-| Executor CodeBuddy CN + intl (force stream, bentuk pesan, header IDE, normalisasi stream CN, 6004 → cooldown sampai reset) | ✅ |
-| Refresh token OAuth | ⏳ Fase 2 |
-| Dashboard (Rust → WASM) | ⏳ Fase 3 |
+| `POST /v1/chat/completions` (stream + non-stream), `GET /v1/models`, `GET /health` | ✅ |
+| Provider OpenAI-compatible apa pun (`base_url` + API key) | ✅ |
+| CodeBuddy CN + intl (header IDE, bentuk pesan, normalisasi stream CN, error 6004 → istirahat sampai jam reset) | ✅ |
+| Combo: daftar model yang dicoba berurutan | ✅ |
+| Fallback akun: `priority` atau `round-robin`, cooldown per model, backoff eksponensial | ✅ |
+| API key klien disimpan sebagai hash SHA-256 | ✅ |
+| Usage harian per provider/akun/model (`saga-router usage`) | ✅ |
+| Import sekali jalan dari 9router (`saga-router import-9router`) | ✅ |
+| Refresh token OAuth CodeBuddy | ⏳ |
 
-Fitur 9router yang sengaja **tidak** dibawa: token saver (RTK/caveman/ponytail/headroom),
-executor web-scraping, MITM, tunnel, SAML/OIDC, media (image/TTS/STT/video).
+## Mulai
+
+```bash
+cargo build --release
+./target/release/saga-router init                 # tulis ~/.saga-router/config.toml
+$EDITOR ~/.saga-router/config.toml                # isi provider & akun
+./target/release/saga-router keys create omp      # API key untuk klien (tampil sekali)
+./target/release/saga-router check                # validasi config
+./target/release/saga-router                      # jalan di 127.0.0.1:20128
+```
+
+Pindah dari 9router (database-nya cuma dibaca, tidak diubah):
+
+```bash
+saga-router import-9router                        # default ~/.9router/db/data.sqlite
+saga-router import-9router /path/ke/data.sqlite --force   # timpa config (ada .bak)
+```
+
+Importer membawa akun CodeBuddy, node OpenAI-compatible beserta akunnya, model custom, combo,
+dan API key aktif. Nama model (`cbcn/glm-5.2`, `lyber/…`, nama combo) dan API key klien tetap
+sama, jadi konfigurasi klien tidak perlu diubah. Yang tidak didukung dicantumkan di laporan.
+
+## config.toml
+
+```toml
+[server]
+host = "127.0.0.1"        # "0.0.0.0" untuk klien remote (API key wajib)
+port = 20128
+require_api_key = true    # hanya bisa false kalau host loopback
+# worker_threads = 2
+
+[[providers]]
+id = "lyber"                              # prefix model: "lyber/<model>"
+base_url = "https://api.example.com/v1"
+models = ["model-a", { id = "fast", upstream = "model-a-turbo" }]
+strategy = "priority"                     # atau "round-robin"
+
+  [[providers.accounts]]
+  name = "main"
+  api_key_env = "LYBER_API_KEY"           # atau api_key = "..."
+  priority = 1                            # kecil dicoba duluan
+
+[[providers]]
+id = "cbcn"
+kind = "codebuddy-cn"                     # atau "codebuddy-intl"; base_url opsional
+aliases = ["codebuddy-cn"]
+models = ["glm-5.2"]
+
+  [[providers.accounts]]
+  name = "account-1"
+  api_key = "<access token>"
+
+[[combos]]
+name = "smart"
+models = ["cbcn/glm-5.2", "lyber/model-a"]
+```
+
+Nama model dari klien bisa berupa `provider/model`, nama combo, atau nama model saja (dicoba
+di setiap provider yang mencantumkannya). `provider/model` yang tidak ada di daftar `models`
+tetap diteruskan apa adanya.
+
+Saat request gagal:
+
+| Error | Akibat |
+|---|---|
+| 429, "rate limit", "quota exceeded", dll. | Akun istirahat untuk model itu (2 s, 4 s, 8 s … maks 5 menit), lalu coba akun berikutnya |
+| 401/402/403/404 | Akun istirahat 2 menit untuk semua model, lalu coba akun berikutnya |
+| 5xx, timeout, koneksi gagal | Akun istirahat 30 detik, lalu coba akun berikutnya |
+| CodeBuddy 6004 | Akun istirahat sampai jam reset (maks 30 menit) |
+| 4xx lain (mis. konteks terlalu panjang) | Langsung dikembalikan ke klien, tanpa fallback |
+
+Kalau semua akun sedang istirahat, klien menerima 429 dengan header `Retry-After`.
+
+## File & environment
+
+- `SAGA_HOME` (default `~/.saga-router`): `config.toml` (berisi token, mode 600) dan
+  `state.sqlite` (hash API key, cooldown, usage).
+- `--config <file>`: pakai config lain.
+- `SAGA_HOST`, `SAGA_PORT`: timpa `[server]`.
+- `RUST_LOG`: level log (default `info`). Token dan API key tidak pernah ditulis ke log.
+
+## Perintah
+
+```
+saga-router [serve]              jalankan server
+saga-router init                 tulis config awal
+saga-router check                validasi config, tampilkan akun yang sedang istirahat
+saga-router keys create <nama>   buat API key klien
+saga-router keys list | revoke <id|nama>
+saga-router usage [hari]
+saga-router import-9router [file] [--force]
+```
 
 ## Struktur
 
 ```
 crates/
-├── saga-server   axum: /v1/* proxy, /api/* management, binary `saga-router`
-├── saga-core     pipeline, executor HTTP, streaming SSE, translator, combo, account fallback
-├── saga-db       rusqlite (bundled) ke data.sqlite 9router
-├── saga-auth     validasi API key
-└── saga-config   DATA_DIR / PORT
-catalog/          data provider & model (diekstrak dari 9router v0.5.112)
-fixtures/         seed.sql untuk test
-docs/history/     catatan rewrite sebelumnya (M0–M5)
+├── saga-core     engine: request builder, SSE (fold/tap usage), aturan fallback, CodeBuddy
+├── saga-config   config.toml: parsing, validasi, resolusi model/combo
+├── saga-store    state.sqlite: API key (hash), cooldown, usage
+└── saga-server   axum server, proxy + fallback, CLI, importer 9router
 ```
-
-## Menjalankan
-
-```bash
-cargo build --release
-DATA_DIR=~/.9router PORT=20128 ./target/release/saga-router
-```
-
-- `DATA_DIR`: folder data. Default `~/.9router`, sama dengan 9router supaya bisa langsung
-  memakai database yang sudah ada. Database harus sudah ada (dibuat oleh 9router).
-- `PORT` (default `20128`), `HOSTNAME`/`HOST`.
-- `API_KEY_SECRET`: harus sama dengan instance 9router asal, supaya API key lama tetap valid.
-- `INITIAL_PASSWORD`: password dashboard kalau belum ada yang tersimpan. Tanpa ini (dan tanpa password tersimpan), login ditolak dan management API hanya bisa diakses dari localhost. Tidak ada password bawaan.
 
 ## Test
 
@@ -56,4 +130,5 @@ cargo test --workspace
 
 ## Lisensi
 
-MIT. Lihat `LICENSE`. Berbasis 9router © decolua and contributors.
+MIT. Lihat `LICENSE`. Perilaku CodeBuddy dan aturan fallback awalnya dipelajari dari
+[9router](https://github.com/decolua/9router) © decolua and contributors (MIT).

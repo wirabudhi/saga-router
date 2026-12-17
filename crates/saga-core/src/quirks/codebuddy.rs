@@ -1,17 +1,17 @@
 //! CodeBuddy (Tencent) gateway quirks.
 //!
-//! Mirrors upstream 9router v0.6.3:
-//! - `open-sse/executors/codebuddy-cn.js` and `codebuddy-intl.js` (request shape, 6004 errors)
-//! - `open-sse/providers/registry/codebuddy-{cn,intl}.js` (static headers)
-//! - `open-sse/executors/default.js` `codebuddyHeaders` hook (per-request ids)
-//! - `open-sse/utils/codebuddyStream.js` (CN stream normalization)
+//! - Static IDE headers and per-request ids the gateway requires.
+//! - Request shape (always streamed; intl wants one leading system message
+//!   and typed user content blocks).
+//! - Error 6004 ("frequency limit") with a reset time → account cooldown.
+//! - CN stream normalization (missing terminal `finish_reason`).
 //!
-//! Deliberately NOT ported: upstream's `AGENT_PATTERN` / long-prompt rewrite that
-//! swaps client system prompts for a neutral one to get past CodeBuddy's content
-//! filter. Saga Router forwards the client's system prompt unchanged.
+//! The client's system prompt is always forwarded unchanged: Saga Router does
+//! not rewrite prompts to get past the provider's filters.
 
-use crate::executor::ByteStream;
-use crate::routing::error_rules::{parse_iso_to_epoch_ms, MAX_RATE_LIMIT_COOLDOWN_MS};
+use crate::fallback::MAX_RATE_LIMIT_COOLDOWN_MS;
+use crate::time::parse_iso_to_epoch_ms;
+use crate::upstream::ByteStream;
 use crate::CoreError;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -36,7 +36,7 @@ pub fn variant(provider: &str) -> Option<Variant> {
     }
 }
 
-/// Registry `transport.headers` (codebuddy-cn.js / codebuddy-intl.js).
+/// Headers sent on every request.
 pub fn static_headers(v: Variant) -> [(&'static str, &'static str); 6] {
     let (ua, ide) = match v {
         Variant::Cn => ("CLI/2.108.1 CodeBuddy/2.108.1", "CLI"),
@@ -53,7 +53,7 @@ pub fn static_headers(v: Variant) -> [(&'static str, &'static str); 6] {
 }
 
 /// Per-request ids the gateway's channel check requires; without them it
-/// answers 400 / 11128 "request illegal" (`codebuddyHeaders` in default.js).
+/// answers 400 / 11128 "request illegal".
 pub fn request_id_headers() -> Vec<(String, String)> {
     let request_id = uuid::Uuid::new_v4().to_string();
     vec![
@@ -151,9 +151,8 @@ pub struct RateLimit {
 }
 
 impl RateLimit {
-    /// Cooldown for this account, mirroring `markAccountUnavailable` in
-    /// upstream `src/sse/services/auth.js`: an exact reset wins over backoff,
-    /// capped at the generic 30-minute maximum.
+    /// Cooldown for this account: rest until the announced reset, capped at
+    /// 30 minutes. `None` when the reset is already past.
     pub fn cooldown_ms(&self, now_ms: i64) -> Option<u64> {
         let reset = self.resets_at_ms?;
         (reset > now_ms).then(|| ((reset - now_ms) as u64).min(MAX_RATE_LIMIT_COOLDOWN_MS))
@@ -173,10 +172,9 @@ fn reset_time_re() -> &'static Regex {
     })
 }
 
-/// Recognize a 6004 / frequency-limit error body (`parseError` in the executors).
-/// Applies to any HTTP status: the gateway reports it as a client error, and
-/// 9router reclassifies it as 429 so the account cools down instead of the
-/// request being treated as malformed.
+/// Recognize a 6004 / frequency-limit error body, whatever the HTTP status:
+/// the gateway reports it as a client error, but it means "this account is
+/// out of quota", so it is treated as a 429.
 pub fn parse_rate_limit(body_text: &str) -> Option<RateLimit> {
     let data: Value = serde_json::from_str(body_text).ok()?;
     let msg = ["msg", "message"]
@@ -214,7 +212,7 @@ pub fn rate_limit_from_error(err: &CoreError) -> Option<RateLimit> {
     }
 }
 
-// ── CN stream normalization (codebuddyStream.js) ─────────────────────────────
+// ── CN stream normalization ─────────────────────────────
 
 /// Line-level state machine for the CN gateway's SSE quirks:
 /// `finish_reason: ""` is rewritten to `null`, and when the stream ends with
