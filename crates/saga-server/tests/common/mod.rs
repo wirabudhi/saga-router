@@ -37,6 +37,7 @@ async fn upstream(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderM
     let model = body["model"].as_str().unwrap_or("").to_string();
     let stream = body["stream"].as_bool().unwrap_or(false);
     match token.as_str() {
+        "expired" => (StatusCode::UNAUTHORIZED, axum::Json(json!({"code": 11002, "msg": "token expired"}))).into_response(),
         "rl" => (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({"error": {"message": "Rate limit reached"}}))).into_response(),
         "bad" => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "context_length_exceeded"}}))).into_response(),
         "dead" => (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": {"message": "invalid api key"}}))).into_response(),
@@ -63,6 +64,20 @@ async fn upstream(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderM
     }
 }
 
+/// Scripted CodeBuddy refresh endpoint, keyed by `X-Refresh-Token`.
+async fn refresh(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    let rt = headers.get("x-refresh-token").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    log.lock().unwrap().push(Seen { path: uri.path().to_string(), token: rt.clone(), headers, body: Value::Null });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let data = match rt.as_str() {
+        "r-good" => json!({"accessToken": "ok-renewed", "refreshToken": "r-good-2", "expiresIn": 3600}),
+        "r-short" => json!({"accessToken": "ok-short", "refreshToken": "r-rotated", "expiresIn": 1}),
+        "r-rotated" => json!({"accessToken": "ok-rotated", "expiresIn": 3600}),
+        _ => return axum::Json(json!({"code": 11001, "msg": "invalid refresh token"})).into_response(),
+    };
+    axum::Json(json!({"code": 0, "msg": "OK", "data": data})).into_response()
+}
+
 fn sse(events: Vec<Value>) -> Response {
     let mut text = String::new();
     for e in events {
@@ -81,6 +96,7 @@ pub async fn start_upstream() -> (String, Log) {
     let app = Router::new()
         .route("/v1/chat/completions", post(upstream))
         .route("/v2/chat/completions", post(upstream))
+        .route("/v2/plugin/auth/token/refresh", post(refresh))
         .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -98,8 +114,12 @@ pub struct Rig {
 
 /// Start Saga Router with this config (`{UP}` is replaced by the upstream origin).
 pub async fn start_router(config_toml: &str, upstream_origin: &str) -> Rig {
+    start_router_with_store(config_toml, upstream_origin, Arc::new(Store::open_in_memory().unwrap())).await
+}
+
+/// Same, reusing a store (to test what survives a restart).
+pub async fn start_router_with_store(config_toml: &str, upstream_origin: &str, store: Arc<Store>) -> Rig {
     let cfg = Config::parse(&config_toml.replace("{UP}", upstream_origin)).expect("test config");
-    let store = Arc::new(Store::open_in_memory().unwrap());
     let (_, key) = store.create_key("test", 1).unwrap();
     let state = saga_server::AppState::new(cfg, store.clone()).unwrap();
     let app = saga_server::router(state.clone());

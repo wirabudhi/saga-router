@@ -18,9 +18,10 @@ use saga_core::{build_request, CoreError, ProviderKind};
 use saga_store::Cooldown;
 
 use crate::health::ALL_MODELS;
+use crate::tokens;
 use crate::{authorize, error_response, Shared};
 
-fn kind_of(k: saga_config::ProviderKind) -> ProviderKind {
+pub(crate) fn kind_of(k: saga_config::ProviderKind) -> ProviderKind {
     match k {
         saga_config::ProviderKind::Openai => ProviderKind::OpenAi,
         saga_config::ProviderKind::CodebuddyCn => ProviderKind::CodeBuddyCn,
@@ -158,35 +159,57 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
                 earliest_free = Some(earliest_free.map_or(until, |e| e.min(until)));
                 continue;
             }
-            let Some(token) = account.token() else {
+            let Some(mut token) = tokens::access_token(&state, target.provider, account).await else {
                 tracing::warn!(provider = %provider.id, account = %account.name, "account has no token; skipped");
                 continue;
             };
-            let request = build_request(
-                kind,
-                provider.base_url.as_deref(),
-                Some(&token),
-                &target.upstream_model,
-                &client_body,
-                client_stream,
-            );
-            let (spec, upstream_body) = match request {
-                Ok(r) => r,
-                Err(e) => return core_error_response(&e),
-            };
-            match try_once(&state, &attempt, kind, &spec, &upstream_body, client_stream).await {
-                Outcome::Done(resp) => {
-                    tracing::info!(
-                        model = %requested, target = %target.display, account = %account.name,
-                        status = resp.status().as_u16(), ms = started.elapsed().as_millis() as u64, "chat"
-                    );
-                    return resp;
-                }
-                Outcome::Failed(err, decision) => {
-                    if !decision.fallback {
-                        return core_error_response(&err);
+            let mut refreshed = false;
+            loop {
+                let request = build_request(
+                    kind,
+                    provider.base_url.as_deref(),
+                    Some(&token),
+                    &target.upstream_model,
+                    &client_body,
+                    client_stream,
+                );
+                let (spec, upstream_body) = match request {
+                    Ok(r) => r,
+                    Err(e) => return core_error_response(&e),
+                };
+                match try_once(&state, &attempt, kind, &spec, &upstream_body, client_stream).await {
+                    Outcome::Done(resp) => {
+                        tracing::info!(
+                            model = %requested, target = %target.display, account = %account.name,
+                            status = resp.status().as_u16(), ms = started.elapsed().as_millis() as u64, "chat"
+                        );
+                        return resp;
                     }
-                    last_error = Some(err);
+                    Outcome::Failed(err, decision) => {
+                        // An expired OAuth token: renew it and retry this account once.
+                        if !refreshed && err.status() == 401 && tokens::can_refresh(&state, target.provider, account) {
+                            refreshed = true;
+                            match tokens::refresh(&state, target.provider, account, Some(&token)).await {
+                                Ok(fresh) => {
+                                    token = fresh;
+                                    if state.health.clear(&provider.id, &account.name, ALL_MODELS) {
+                                        let (p, a) = (provider.id.clone(), account.name.clone());
+                                        persist(&state, "cooldown", move |s| s.clear_cooldown(&p, &a, ALL_MODELS));
+                                    }
+                                    continue;
+                                }
+                                Err(e) => tracing::warn!(
+                                    provider = %provider.id, account = %account.name,
+                                    "token refresh failed: {}", e.message()
+                                ),
+                            }
+                        }
+                        if !decision.fallback {
+                            return core_error_response(&err);
+                        }
+                        last_error = Some(err);
+                        break;
+                    }
                 }
             }
         }

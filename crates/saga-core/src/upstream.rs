@@ -190,6 +190,11 @@ pub struct Upstream {
 }
 
 impl Upstream {
+    /// The shared HTTP client (also used for token refresh).
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub fn new() -> Result<Self, CoreError> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))

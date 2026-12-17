@@ -194,6 +194,15 @@ pub struct Account {
     /// Read the token from this environment variable instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// CodeBuddy only: OAuth refresh token. With it, the access token
+    /// (`api_key`) is renewed automatically and the renewed tokens are kept
+    /// in state.sqlite. Putting a new refresh token here (after signing in
+    /// again) replaces the kept ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// When `api_key` expires (RFC 3339, e.g. `2026-12-31T00:00:00Z`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// Lower goes first.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i64,
@@ -302,6 +311,12 @@ impl Config {
                 }
                 if !accounts.insert(a.name.as_str()) {
                     return err(format!("provider {:?}: account {:?} listed twice", p.id, a.name));
+                }
+                if a.refresh_token.is_some() && p.kind == ProviderKind::Openai {
+                    return err(format!(
+                        "provider {:?} account {:?}: refresh_token is only supported for CodeBuddy",
+                        p.id, a.name
+                    ));
                 }
             }
         }
@@ -435,6 +450,8 @@ require_api_key = true # create one with: saga-router keys create <name>
 #   [[providers.accounts]]
 #   name = "account-1"
 #   api_key = "<access token>"
+#   refresh_token = "<refresh token>"   # renews the access token automatically
+#   expires_at = "2026-12-31T00:00:00Z"
 
 # [[combos]]
 # name = "smart"
@@ -546,6 +563,7 @@ models = ["cbcn/glm-5.2", "lyber/fast"]
             ("[[combos]]\nname='c'\nmodels=['nope/x']\n", "unknown target"),
             ("[server]\nhost='0.0.0.0'\nrequire_api_key=false\n", "open remote"),
             ("[server]\nport=1\nbogus=1\n", "unknown field"),
+            ("[[providers]]\nid='p'\nbase_url='http://x'\n[[providers.accounts]]\nname='a'\nrefresh_token='r'\n", "refresh on openai"),
         ] {
             assert!(Config::parse(bad).is_err(), "{why}");
         }
@@ -558,6 +576,8 @@ models = ["cbcn/glm-5.2", "lyber/fast"]
             name: "x".into(),
             api_key: Some("inline".into()),
             api_key_env: Some("SAGA_TEST_TOKEN_THAT_IS_UNSET".into()),
+            refresh_token: None,
+            expires_at: None,
             priority: 0,
             enabled: true,
         };

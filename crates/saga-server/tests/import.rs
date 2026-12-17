@@ -77,6 +77,8 @@ fn imports_providers_accounts_models_combos_and_keys() {
     assert_eq!(cb.aliases, vec!["codebuddy-cn"]);
     assert_eq!(cb.accounts[0].name, "Account 1");
     assert_eq!(cb.accounts[0].token().as_deref(), Some("cb-token-1"));
+    assert_eq!(cb.accounts[0].refresh_token.as_deref(), Some("r"));
+    assert_eq!(cb.accounts[0].expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
     assert!(cb.models.iter().any(|m| m.id() == "glm-5.2"));
 
     let lyber = &cfg.providers[1];
@@ -108,6 +110,7 @@ fn imports_providers_accounts_models_combos_and_keys() {
     assert!(notes.contains("claude-only"), "{notes}");
     assert!(notes.contains("model restrictions"), "{notes}");
     assert!(!notes.contains("cb-token-1") && !notes.contains("lyber-key"), "no secrets in the report");
+    assert!(lyber.accounts.iter().all(|a| a.refresh_token.is_none()));
     assert!(!report.to_string().contains("sk-legacy"), "no keys in the report");
 
     // The written config parses back to the same thing.
@@ -119,11 +122,18 @@ fn imports_providers_accounts_models_combos_and_keys() {
 }
 
 #[test]
-fn expired_codebuddy_token_is_reported() {
+fn expired_codebuddy_token_is_reported_only_without_refresh_token() {
     let path = scratch("expired");
     legacy_db(&path);
     let store = Store::open_in_memory().unwrap();
     let after_2099 = 4_200_000_000_000;
+    let (_, report) = saga_server::import::import(&path, &store, after_2099).unwrap();
+    assert!(!report.notes.iter().any(|n| n.contains("expired")), "refreshable, so no warning");
+
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE providerConnections SET data = json_remove(data, '$.refreshToken') WHERE id = 'c1'", [])
+        .unwrap();
     let (_, report) = saga_server::import::import(&path, &store, after_2099).unwrap();
     assert!(report.notes.iter().any(|n| n.contains("expired")));
 }

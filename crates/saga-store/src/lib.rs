@@ -3,6 +3,8 @@
 //! - `api_keys`: client keys, stored only as SHA-256 hashes.
 //! - `cooldowns`: accounts resting after errors, per model (`*` = all models).
 //! - `usage_daily`: request and token counts per day, provider, account, model.
+//! - `oauth_tokens`: renewed OAuth tokens, tied to the refresh token in
+//!   config.toml they descend from (`seed`).
 //!
 //! Configuration (providers, accounts, combos) lives in `config.toml`, not here.
 
@@ -49,6 +51,17 @@ const MIGRATIONS: &[&str] = &[
         completion_tokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, provider, account, model)
     );",
+    // 2
+    "CREATE TABLE oauth_tokens (
+        provider     TEXT NOT NULL,
+        account      TEXT NOT NULL,
+        seed_hash    TEXT NOT NULL,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        expires_ms   INTEGER,
+        updated_ms   INTEGER NOT NULL,
+        PRIMARY KEY (provider, account)
+    );",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +83,15 @@ pub struct Cooldown {
     pub until_ms: i64,
     pub backoff_level: u32,
     pub last_error: Option<String>,
+}
+
+/// OAuth tokens renewed at runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthToken {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_ms: Option<i64>,
+    pub updated_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +278,42 @@ impl Store {
         Ok(())
     }
 
+    // ── OAuth tokens ────────────────────────────────────────────────────────
+
+    /// Renewed tokens for an account, if they descend from `seed` (the
+    /// refresh token currently in config.toml). A different seed means the
+    /// user signed in again, so the kept tokens no longer apply.
+    pub fn get_token(&self, provider: &str, account: &str, seed: &str) -> Result<Option<OAuthToken>> {
+        self.conn()
+            .query_row(
+                "SELECT access_token, refresh_token, expires_ms, updated_ms FROM oauth_tokens
+                  WHERE provider = ?1 AND account = ?2 AND seed_hash = ?3",
+                params![provider, account, hash_key(seed)],
+                |r| {
+                    Ok(OAuthToken {
+                        access_token: r.get(0)?,
+                        refresh_token: r.get(1)?,
+                        expires_ms: r.get(2)?,
+                        updated_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn put_token(&self, provider: &str, account: &str, seed: &str, token: &OAuthToken) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO oauth_tokens (provider, account, seed_hash, access_token, refresh_token, expires_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (provider, account) DO UPDATE SET
+               seed_hash = excluded.seed_hash, access_token = excluded.access_token,
+               refresh_token = excluded.refresh_token, expires_ms = excluded.expires_ms,
+               updated_ms = excluded.updated_ms",
+            params![provider, account, hash_key(seed), token.access_token, token.refresh_token, token.expires_ms, token.updated_ms],
+        )?;
+        Ok(())
+    }
+
     // ── Usage ───────────────────────────────────────────────────────────────
 
     #[allow(clippy::too_many_arguments)]
@@ -379,6 +437,18 @@ mod tests {
         assert_eq!(s.load_cooldowns(1_000).unwrap()[0].backoff_level, 3);
         s.clear_cooldown("p", "a", "m").unwrap();
         assert!(s.load_cooldowns(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn oauth_tokens_follow_their_seed() {
+        let s = Store::open_in_memory().unwrap();
+        let t = OAuthToken { access_token: "a2".into(), refresh_token: "r2".into(), expires_ms: Some(9), updated_ms: 1 };
+        s.put_token("cb", "acc", "r1", &t).unwrap();
+        assert_eq!(s.get_token("cb", "acc", "r1").unwrap(), Some(t.clone()));
+        assert_eq!(s.get_token("cb", "acc", "r-new-login").unwrap(), None);
+        let t3 = OAuthToken { access_token: "a3".into(), ..t };
+        s.put_token("cb", "acc", "r1", &t3).unwrap();
+        assert_eq!(s.get_token("cb", "acc", "r1").unwrap().unwrap().access_token, "a3");
     }
 
     #[test]

@@ -383,8 +383,113 @@ pub fn normalize_cn_stream(upstream: ByteStream) -> ByteStream {
     })))
 }
 
+// ── OAuth token refresh ─────────────────────────────────────────────────────
+
+/// Refresh this long before the access token expires.
+pub const REFRESH_EARLY_MS: i64 = 5 * 60 * 1000;
+
+/// A fresh access token from the refresh endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshedToken {
+    pub access_token: String,
+    /// Present when the gateway rotated the refresh token.
+    pub refresh_token: Option<String>,
+    pub expires_in_s: Option<u64>,
+}
+
+/// `scheme://host[:port]` of a URL.
+fn origin_of(url: &str) -> Option<&str> {
+    let scheme_end = url.find("://")? + 3;
+    let host_end = url[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(url.len());
+    (host_end > scheme_end).then(|| &url[..host_end])
+}
+
+/// Refresh endpoint for a provider whose chat base URL is `base_url`
+/// (default: the variant's own gateway).
+pub fn refresh_url(v: Variant, base_url: Option<&str>) -> String {
+    let default = match v {
+        Variant::Cn => "https://copilot.tencent.com",
+        Variant::Intl => "https://www.codebuddy.ai",
+    };
+    let origin = base_url.and_then(origin_of).unwrap_or(default);
+    format!("{origin}/v2/plugin/auth/token/refresh")
+}
+
+/// Exchange a refresh token for a new access token. The refresh token goes
+/// in the `X-Refresh-Token` header; the answer is `{code: 0, data: {...}}`.
+pub async fn refresh_token(
+    client: &reqwest::Client,
+    v: Variant,
+    base_url: Option<&str>,
+    refresh_token: &str,
+) -> Result<RefreshedToken, CoreError> {
+    let url = refresh_url(v, base_url);
+    let domain = origin_of(&url).and_then(|o| o.split("://").nth(1)).unwrap_or("").to_string();
+    let user_agent = match v {
+        Variant::Cn => "CLI/2.63.2 CodeBuddy/2.63.2",
+        Variant::Intl => "IDE/2.63.2 CodeBuddy/2.63.2",
+    };
+    let resp = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .header("User-Agent", user_agent)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("X-Domain", domain)
+        .header("X-Refresh-Token", refresh_token)
+        .header("X-Auth-Refresh-Source", "plugin")
+        .header("X-Product", "SaaS")
+        .body("{}")
+        .send()
+        .await
+        .map_err(|e| CoreError::Transport(format!("token refresh: {e}")))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(CoreError::upstream(status, format!("token refresh failed with HTTP {status}"), None));
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|_| CoreError::Protocol("token refresh: response is not JSON".into()))?;
+    let code = v.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    let data = v.get("data").unwrap_or(&Value::Null);
+    let access = data.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty());
+    match access {
+        Some(access) if code == 0 => Ok(RefreshedToken {
+            access_token: access.to_string(),
+            refresh_token: data
+                .get("refreshToken")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            expires_in_s: data.get("expiresIn").and_then(Value::as_u64),
+        }),
+        // Never echo the body: it may contain token material.
+        _ => Err(CoreError::upstream(
+            401,
+            format!(
+                "token refresh rejected (code {code}): {}",
+                v.get("msg").and_then(Value::as_str).unwrap_or("no token returned")
+            ),
+            None,
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_urls() {
+        use super::{refresh_url, Variant};
+        assert_eq!(refresh_url(Variant::Cn, None), "https://copilot.tencent.com/v2/plugin/auth/token/refresh");
+        assert_eq!(refresh_url(Variant::Intl, None), "https://www.codebuddy.ai/v2/plugin/auth/token/refresh");
+        assert_eq!(
+            refresh_url(Variant::Cn, Some("http://127.0.0.1:9000/v2")),
+            "http://127.0.0.1:9000/v2/plugin/auth/token/refresh"
+        );
+        assert_eq!(refresh_url(Variant::Cn, Some("garbage")), "https://copilot.tencent.com/v2/plugin/auth/token/refresh");
+    }
+
     use super::*;
 
     #[test]

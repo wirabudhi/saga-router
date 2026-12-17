@@ -234,10 +234,13 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
             report.notes.push(format!("skipped an account of {id:?} ({}): no token", label.as_deref().unwrap_or("unnamed")));
             continue;
         };
-        if let Some(exp) = str_at(&data, "/expiresAt").and_then(saga_core::time::parse_iso_to_epoch_ms) {
-            if exp < now_ms && kind != ProviderKind::Openai {
+        let codebuddy = kind != ProviderKind::Openai;
+        let refresh_token = str_at(&data, "/refreshToken").filter(|_| codebuddy).map(str::to_string);
+        let expires_at = str_at(&data, "/expiresAt").filter(|_| codebuddy).map(str::to_string);
+        if let Some(exp) = expires_at.as_deref().and_then(saga_core::time::parse_iso_to_epoch_ms) {
+            if exp < now_ms && refresh_token.is_none() {
                 report.notes.push(format!(
-                    "{id:?} account {:?}: access token already expired; sign in again and update config.toml",
+                    "{id:?} account {:?}: access token already expired and there is no refresh token; sign in again and update config.toml",
                     label.as_deref().unwrap_or("unnamed")
                 ));
             }
@@ -253,6 +256,8 @@ pub fn import(path: &Path, store: &Store, now_ms: i64) -> Result<(Config, Report
             name: account_name,
             api_key: Some(token.to_string()),
             api_key_env: None,
+            refresh_token,
+            expires_at,
             priority: priority.unwrap_or(0),
             enabled: active.unwrap_or(1) != 0,
         });

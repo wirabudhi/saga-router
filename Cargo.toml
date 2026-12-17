@@ -15,7 +15,7 @@ repository = "https://github.com/wirabudhi/saga-router"
 
 [workspace.dependencies]
 # Runtime + HTTP server
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync"] }
 axum = { version = "0.8", features = ["json", "tokio", "http1"], default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

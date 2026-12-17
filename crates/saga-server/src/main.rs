@@ -202,6 +202,21 @@ fn check(paths: &Paths) -> Res {
     }
     let store = open_store(paths)?;
     let now = now_ms();
+    for p in &cfg.providers {
+        for a in &p.accounts {
+            let Some(seed) = a.refresh_token.as_deref() else { continue };
+            let (source, expires) = match store.get_token(&p.id, &a.name, seed)? {
+                Some(t) => ("renewed", t.expires_ms),
+                None => ("from config", a.expires_at.as_deref().and_then(saga_core::time::parse_iso_to_epoch_ms)),
+            };
+            let when = match expires {
+                Some(e) if e > now => format!("expires in {} min", (e - now) / 60_000),
+                Some(_) => "expired, renewed on next use".to_string(),
+                None => "expiry unknown, renewed on 401".to_string(),
+            };
+            println!("  token    {}/{}: {source}, {when}", p.id, a.name);
+        }
+    }
     let resting: Vec<_> = store.load_cooldowns(now)?.into_iter().filter(|c| c.until_ms > now).collect();
     for c in resting {
         println!(
