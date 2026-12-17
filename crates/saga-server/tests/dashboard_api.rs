@@ -87,63 +87,34 @@ async fn req_json(
 #[tokio::test]
 async fn test_auth_login_status_logout() {
     let (_scratch, db) = seeded_db();
+    db.execute_batch(
+        "UPDATE settings SET data = json_set(data, '$.password', 's3cret-pass', '$.requireLogin', json('true')) WHERE id = 1;",
+    )
+    .expect("set password");
     let app = app_router(db);
 
-    // Initial status: requireLogin default is false in M0/fixture
-    let (status, body, _) = req_json(&app, Method::GET, "/api/auth/status", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["authenticated"], json!(true));
-    assert_eq!(body["requireLogin"], json!(false));
-
-    // Try login with incorrect password
-    let (status, body, _) = req_json(
-        &app,
-        Method::POST,
-        "/api/auth/login",
-        Some(json!({ "password": "wrong-password" })),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(body.get("error").is_some());
-
-    // Login with default password "123456"
-    let (status, body, headers) = req_json(
-        &app,
-        Method::POST,
-        "/api/auth/login",
-        Some(json!({ "password": "123456" })),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["ok"], json!(true));
-
-    let set_cookie = headers
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .expect("set-cookie present");
-    assert!(set_cookie.contains("auth_token=authenticated"));
-
-    // Enable requireLogin via settings patch
-    let (status, _, _) = req_json(
-        &app,
-        Method::PATCH,
-        "/api/settings",
-        Some(json!({ "requireLogin": true })),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    // Check auth status without cookie: now unauthenticated
+    // requireLogin on and no session: unauthenticated.
     let (status, body, _) = req_json(&app, Method::GET, "/api/auth/status", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["authenticated"], json!(false));
     assert_eq!(body["requireLogin"], json!(true));
 
-    // Check auth status with cookie: authenticated
-    let (status, body, _) = req_json(
+    // Wrong password and the old built-in default are both rejected.
+    for bad in ["wrong-password", "123456", ""] {
+        let (status, body, _) = req_json(
+            &app,
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({ "password": bad })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "password {bad:?} must fail");
+        assert!(body.get("error").is_some());
+    }
+
+    // A forged cookie is not a session.
+    let (_, body, _) = req_json(
         &app,
         Method::GET,
         "/api/auth/status",
@@ -151,12 +122,41 @@ async fn test_auth_login_status_logout() {
         Some("auth_token=authenticated"),
     )
     .await;
+    assert_eq!(body["authenticated"], json!(false));
+
+    // Correct password issues a random, HttpOnly session token.
+    let (status, body, headers) = req_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        Some(json!({ "password": "s3cret-pass" })),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], json!(true));
+    let set_cookie = headers
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("set-cookie present")
+        .to_string();
+    assert!(set_cookie.contains("HttpOnly"));
+    let session = set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string(); // "auth_token=<token>"
+    let token = session.trim_start_matches("auth_token=");
+    assert_eq!(token.len(), 64, "256-bit hex token");
+    assert_ne!(token, "authenticated");
+
+    let (_, body, _) =
+        req_json(&app, Method::GET, "/api/auth/status", None, Some(&session)).await;
     assert_eq!(body["authenticated"], json!(true));
 
-    // Logout clears cookie
+    // Logout clears the cookie and revokes the session server-side.
     let (status, body, headers) =
-        req_json(&app, Method::POST, "/api/auth/logout", None, None).await;
+        req_json(&app, Method::POST, "/api/auth/logout", None, Some(&session)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], json!(true));
     let logout_cookie = headers
@@ -164,6 +164,42 @@ async fn test_auth_login_status_logout() {
         .and_then(|v| v.to_str().ok())
         .expect("set-cookie present");
     assert!(logout_cookie.contains("Max-Age=0") || logout_cookie.contains("auth_token=;"));
+
+    let (_, body, _) =
+        req_json(&app, Method::GET, "/api/auth/status", None, Some(&session)).await;
+    assert_eq!(body["authenticated"], json!(false), "revoked token is dead");
+}
+
+#[tokio::test]
+async fn test_client_supplied_peer_headers_are_replaced_by_socket_address() {
+    let (_scratch, db) = seeded_db();
+    db.execute_batch(
+        "UPDATE settings SET data = json_set(data, '$.requireLogin', json('true')) WHERE id = 1;",
+    )
+    .expect("require login");
+    let app = app_router(db);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    // The real peer is loopback. If the spoofed header survived, the gate
+    // would see a remote client and refuse; the stamped socket address wins.
+    let client = reqwest::Client::new();
+    let res = client
+        .get(format!("http://{addr}/api/providers"))
+        .header("x-9r-real-ip", "203.0.113.9")
+        .header("x-9r-via-proxy", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200, "loopback socket is local despite spoofed headers");
 }
 
 // ── 2. Provider CRUD ───────────────────────────────────────────────────────

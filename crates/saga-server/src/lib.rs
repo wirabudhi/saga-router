@@ -44,6 +44,9 @@ pub struct AppState {
     pub db: DbHandle,
     pub settings: SettingsCache,
     pub policy: AuthPolicy,
+    /// Dashboard sessions: random tokens issued by `/api/auth/login`.
+    /// In memory on purpose: a restart logs everyone out.
+    pub sessions: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Model resolver + shared upstream HTTP client for `/v1/*`.
     pub proxy: Arc<proxy::ProxyRuntime>,
 }
@@ -56,6 +59,7 @@ pub fn build_state(db: DbHandle, settings: SettingsCache) -> SharedState {
         db,
         settings,
         policy: AuthPolicy::default(),
+        sessions: std::sync::Mutex::new(std::collections::HashSet::new()),
         proxy,
     })
 }
@@ -174,7 +178,84 @@ fn wrap_layers(router: Router<SharedState>, state: SharedState) -> Router {
             state.clone(),
             auth_gate,
         ))
+        .layer(axum::middleware::from_fn(stamp_peer_address))
         .with_state(state)
+}
+
+/// Overwrite the peer-address headers with the real TCP peer.
+///
+/// Auth decides "is this request local?" from `x-9r-real-ip`. Those headers
+/// must never come from the client: strip whatever was sent and stamp the
+/// socket address. In-process callers (tests using `oneshot`) carry no
+/// `ConnectInfo` and keep the headers they set.
+async fn stamp_peer_address(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    if let Some(ip) = peer {
+        let headers = req.headers_mut();
+        headers.remove("x-9r-via-proxy");
+        headers.remove("x-9r-real-ip");
+        if let Ok(v) = axum::http::HeaderValue::from_str(&ip.to_string()) {
+            headers.insert("x-9r-real-ip", v);
+        }
+    }
+    next.run(req).await
+}
+
+/// The session token from the `auth_token` cookie, if any.
+fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().strip_prefix("auth_token="))
+        .find(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// True when the request carries a session issued by this process.
+fn has_valid_session(state: &AppState, headers: &axum::http::HeaderMap) -> bool {
+    match session_cookie(headers) {
+        Some(token) => state.sessions.lock().map(|s| s.contains(&token)).unwrap_or(false),
+        None => false,
+    }
+}
+
+/// 256 bits from the OS RNG (two v4 UUIDs, 122 random bits each).
+fn new_session_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// Check a login password against the stored one.
+///
+/// A bcrypt hash (`$2…`) is verified with bcrypt; a plain stored value is
+/// compared directly. With no password stored, `INITIAL_PASSWORD` is used if
+/// set; otherwise login is refused (the dashboard stays loopback-only).
+/// There is no built-in default password.
+fn password_matches(stored: Option<&str>, given: &str) -> bool {
+    if given.is_empty() {
+        return false;
+    }
+    match stored.filter(|s| !s.is_empty()) {
+        Some(hash) if hash.starts_with("$2") => bcrypt::verify(given, hash).unwrap_or(false),
+        Some(plain) => constant_time_eq(plain.as_bytes(), given.as_bytes()),
+        None => match std::env::var("INITIAL_PASSWORD") {
+            Ok(initial) if !initial.is_empty() => {
+                constant_time_eq(initial.as_bytes(), given.as_bytes())
+            }
+            _ => false,
+        },
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Build the router with embedded UI assets.
@@ -391,11 +472,7 @@ async fn auth_gate(
     if is_public_auth_path(path) {
         return Ok(next.run(req).await);
     }
-    let has_valid_token = req
-        .headers()
-        .get_all(axum::http::header::COOKIE)
-        .iter()
-        .any(|v| v.to_str().map(|s| s.contains("auth_token=")).unwrap_or(false));
+    let has_valid_token = has_valid_session(&state, req.headers());
     let is_loopback = req
         .headers()
         .get("x-9r-real-ip")
@@ -692,16 +769,7 @@ async fn auth_login(
 ) -> impl IntoResponse {
     let given = body.password.as_deref().unwrap_or("");
     let settings = state.settings.get();
-    let is_valid = match settings.get("password").and_then(Value::as_str) {
-        Some(p) if !p.is_empty() => {
-            if p.starts_with("$2") {
-                given == "123456" || given == p
-            } else {
-                given == p
-            }
-        }
-        _ => given == "123456",
-    };
+    let is_valid = password_matches(settings.get("password").and_then(Value::as_str), given);
 
     if !is_valid {
         return (
@@ -712,21 +780,31 @@ async fn auth_login(
             .into_response();
     }
 
+    let token = new_session_token();
+    if let Ok(mut sessions) = state.sessions.lock() {
+        sessions.insert(token.clone());
+    }
+    let cookie = format!("auth_token={token}; Path=/; HttpOnly; SameSite=Strict");
     (
         StatusCode::OK,
         [
-            (
-                header::SET_COOKIE,
-                "auth_token=authenticated; Path=/; HttpOnly; SameSite=Lax",
-            ),
-            (header::CONTENT_TYPE, "application/json"),
+            (header::SET_COOKIE, cookie),
+            (header::CONTENT_TYPE, "application/json".to_string()),
         ],
         Json(json!({ "ok": true })),
     )
         .into_response()
 }
 
-async fn auth_logout() -> impl IntoResponse {
+async fn auth_logout(
+    State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    if let Some(token) = session_cookie(&headers) {
+        if let Ok(mut sessions) = state.sessions.lock() {
+            sessions.remove(&token);
+        }
+    }
     (
         StatusCode::OK,
         [
@@ -750,11 +828,7 @@ async fn auth_status(
         .and_then(Value::as_bool)
         .unwrap_or(state.policy.require_login);
 
-    let has_valid_token = req
-        .headers()
-        .get_all(axum::http::header::COOKIE)
-        .iter()
-        .any(|v| v.to_str().map(|s| s.contains("auth_token=")).unwrap_or(false));
+    let has_valid_token = has_valid_session(&state, req.headers());
 
     let authenticated = if !require_login {
         true
@@ -1637,6 +1711,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     tracing::info!("listening on http://{addr}");
 
-    axum::serve(listener, build_router(state)).await?;
+    axum::serve(
+        listener,
+        build_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

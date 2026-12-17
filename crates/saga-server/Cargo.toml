@@ -26,6 +26,8 @@ bytes = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 rust-embed = { version = "8", features = ["mime-guess"] }
+bcrypt = "0.17"
+uuid = { workspace = true }
 
 [dev-dependencies]
 # In-process HTTP assertions use `tower::ServiceExt::oneshot`. The proxy tests

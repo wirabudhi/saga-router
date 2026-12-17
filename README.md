@@ -46,6 +46,7 @@ DATA_DIR=~/.9router PORT=20128 ./target/release/saga-router
   memakai database yang sudah ada. Database harus sudah ada (dibuat oleh 9router).
 - `PORT` (default `20128`), `HOSTNAME`/`HOST`.
 - `API_KEY_SECRET`: harus sama dengan instance 9router asal, supaya API key lama tetap valid.
+- `INITIAL_PASSWORD`: password dashboard kalau belum ada yang tersimpan. Tanpa ini (dan tanpa password tersimpan), login ditolak dan management API hanya bisa diakses dari localhost. Tidak ada password bawaan.
 
 ## Test
 
