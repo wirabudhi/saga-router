@@ -1,5 +1,7 @@
 //! Saga Router HTTP server: `/v1/chat/completions`, `/v1/models`, `/health`.
 
+#[cfg(feature = "dashboard")]
+pub mod dashboard;
 pub mod health;
 pub mod import;
 pub mod proxy;
@@ -37,6 +39,8 @@ pub struct AppState {
     pub tokens: tokens::Tokens,
     /// Ordered background writes to `store`.
     pub writer: writer::Writer,
+    #[cfg(feature = "dashboard")]
+    pub dashboard: dashboard::Dashboard,
 }
 
 pub type Shared = Arc<AppState>;
@@ -64,6 +68,8 @@ impl AppState {
             health,
             tokens: Default::default(),
             writer,
+            #[cfg(feature = "dashboard")]
+            dashboard: Default::default(),
         }))
     }
 
@@ -132,7 +138,10 @@ pub fn write_config_file(path: &std::path::Path, text: &str) -> std::io::Result<
 }
 
 pub fn router(state: Shared) -> Router {
-    Router::new()
+    let app = Router::new();
+    #[cfg(feature = "dashboard")]
+    let app = app.merge(dashboard::routes(state.clone()));
+    app
         .route("/health", get(|| async { Json(json!({ "status": "ok" })) }))
         .route("/v1/models", get(list_models))
         .route("/v1/chat/completions", post(proxy::chat_completions))

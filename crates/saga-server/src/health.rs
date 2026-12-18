@@ -64,6 +64,11 @@ impl Health {
         self.map().remove(&key(provider, account, model)).is_some()
     }
 
+    /// Forget every cooldown of one account.
+    pub fn clear_account(&self, provider: &str, account: &str) {
+        self.map().retain(|(p, a, _), _| !(p == provider && a == account));
+    }
+
     pub fn snapshot(&self) -> Vec<Cooldown> {
         self.map().values().cloned().collect()
     }

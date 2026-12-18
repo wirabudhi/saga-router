@@ -62,6 +62,11 @@ const MIGRATIONS: &[&str] = &[
         updated_ms   INTEGER NOT NULL,
         PRIMARY KEY (provider, account)
     );",
+    // 3
+    "CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,6 +341,32 @@ impl Store {
                completion_tokens = completion_tokens + excluded.completion_tokens",
             params![day, provider, account, model, if ok { 0 } else { 1 }, prompt_tokens as i64, completion_tokens as i64],
         )?;
+        Ok(())
+    }
+
+    /// Every cooldown of one account (all models). Returns how many were removed.
+    pub fn clear_account_cooldowns(&self, provider: &str, account: &str) -> Result<usize> {
+        self.conn().execute("DELETE FROM cooldowns WHERE provider = ?1 AND account = ?2", params![provider, account])
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        self.conn()
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+    }
+
+    pub fn put_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn().execute("DELETE FROM settings WHERE key = ?1", [key])?;
         Ok(())
     }
 

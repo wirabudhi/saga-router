@@ -21,6 +21,15 @@ bytes = { workspace = true }
 rusqlite = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+maud = { version = "0.27", optional = true, features = ["axum"] }
+argon2 = { version = "0.5", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+getrandom = { version = "0.2", optional = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }
+
+[features]
+# Web dashboard at /admin (server-rendered HTML, no JavaScript). Off by
+# default: the plain build has none of its code.
+dashboard = ["dep:maud", "dep:argon2", "dep:serde", "dep:getrandom", "axum/form", "axum/query"]

@@ -25,6 +25,9 @@ Commands:
                             Import accounts, combos and API keys from a 9router
                             data.sqlite (default ~/.9router/db/data.sqlite)
   healthcheck               Exit 0 if the local server answers /health
+  dashboard-password [--clear]
+                            Set the /admin dashboard password (builds with
+                            the `dashboard` feature only)
   version                   Print the version
 
 Files live in $SAGA_HOME (default ~/.saga-router): config.toml, state.sqlite.
@@ -61,6 +64,10 @@ fn main() -> ExitCode {
         },
         ["import-9router", rest @ ..] => import(&paths, rest),
         ["healthcheck"] => healthcheck(&paths),
+        #[cfg(feature = "dashboard")]
+        ["dashboard-password"] => dashboard_password(&paths, false),
+        #[cfg(feature = "dashboard")]
+        ["dashboard-password", "--clear"] => dashboard_password(&paths, true),
         ["version"] | ["--version"] | ["-V"] => {
             println!("saga-router {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -173,6 +180,50 @@ fn serve(paths: &Paths) -> Res {
         let state = saga_server::AppState::with_config_path(cfg, store, Some(paths.config.clone()))?;
         saga_server::serve(state).await
     })
+}
+
+/// Set (or with `clear`, remove) the dashboard password. Read from stdin,
+/// without echo on a terminal.
+#[cfg(feature = "dashboard")]
+fn dashboard_password(paths: &Paths, clear: bool) -> Res {
+    use saga_server::dashboard::{hash_password, PASSWORD_SETTING};
+    let store = open_store(paths)?;
+    if clear {
+        store.delete_setting(PASSWORD_SETTING)?;
+        println!("Dashboard password removed. The dashboard now opens only on a loopback address.");
+        return Ok(());
+    }
+    let first = read_secret("New dashboard password: ")?;
+    if first.chars().count() < 10 {
+        return Err("use at least 10 characters".into());
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && read_secret("Again: ")? != first {
+        return Err("the two passwords differ".into());
+    }
+    store.put_setting(PASSWORD_SETTING, &hash_password(&first)?)?;
+    println!("Dashboard password set. Sign in at http://<host>:<port>/admin");
+    Ok(())
+}
+
+#[cfg(feature = "dashboard")]
+fn read_secret(prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let tty = std::io::stdin().is_terminal();
+    if tty {
+        eprint!("{prompt}");
+        std::io::stderr().flush()?;
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("-echo").stdin(std::process::Stdio::inherit()).status();
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    if tty {
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("echo").stdin(std::process::Stdio::inherit()).status();
+        eprintln!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 /// For container health checks (the image has no curl): GET /health on the
