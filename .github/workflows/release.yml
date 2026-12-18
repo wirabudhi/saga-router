@@ -1,6 +1,8 @@
 # Push a tag like v0.2.0 to publish:
-#   - static binaries (Linux x86_64/aarch64 musl, macOS arm64) on a GitHub release
-#   - a multi-arch image at ghcr.io/<owner>/saga-router
+#   - static binaries (Linux x86_64/aarch64 musl, macOS arm64) on a GitHub release,
+#     plain and with the /admin dashboard (saga-router-dashboard-*)
+#   - multi-arch images at ghcr.io/<owner>/saga-router: <tag>/latest (plain) and
+#     <tag>-dashboard/dashboard
 # Shell steps only (no JavaScript actions); uploads use the preinstalled gh CLI.
 name: release
 
@@ -41,16 +43,20 @@ jobs:
           rustup default stable
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -q && sudo apt-get install -yq musl-tools; fi
       - name: Test
-        run: cargo test --workspace --locked
-      - name: Build
-        run: cargo build --release --locked -p saga-server --target ${{ matrix.target }}
-      - name: Package
         run: |
-          name="saga-router-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/saga-router" README.md LICENSE packaging/systemd/saga-router.service "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          cargo test --workspace --locked
+          cargo test --workspace --locked --features saga-server/dashboard
+      - name: Build and package
+        run: |
+          for variant in plain dashboard; do
+            if [ "$variant" = plain ]; then flags=""; prefix="saga-router"; else flags="--features dashboard"; prefix="saga-router-dashboard"; fi
+            cargo build --release --locked -p saga-server --target ${{ matrix.target }} $flags
+            name="${prefix}-${GITHUB_REF_NAME}-${{ matrix.target }}"
+            mkdir "$name"
+            cp "target/${{ matrix.target }}/release/saga-router" README.md LICENSE packaging/systemd/saga-router.service "$name/"
+            tar -czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,6 +74,8 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker build -t "$image:${GITHUB_REF_NAME}-${{ matrix.arch }}" .
           docker push "$image:${GITHUB_REF_NAME}-${{ matrix.arch }}"
+          docker build --build-arg FEATURES=dashboard -t "$image:${GITHUB_REF_NAME}-dashboard-${{ matrix.arch }}" .
+          docker push "$image:${GITHUB_REF_NAME}-dashboard-${{ matrix.arch }}"
 
   image-manifest:
     needs: binaries
@@ -82,4 +90,8 @@ jobs:
           for tag in "$GITHUB_REF_NAME" latest; do
             docker buildx imagetools create -t "$image:$tag" \
               "$image:${GITHUB_REF_NAME}-amd64" "$image:${GITHUB_REF_NAME}-arm64"
+          done
+          for tag in "${GITHUB_REF_NAME}-dashboard" dashboard; do
+            docker buildx imagetools create -t "$image:$tag" \
+              "$image:${GITHUB_REF_NAME}-dashboard-amd64" "$image:${GITHUB_REF_NAME}-dashboard-arm64"
           done

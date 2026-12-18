@@ -4,14 +4,19 @@
 #   docker build -t saga-router .
 #   docker run -d --name saga -p 20128:20128 -v saga:/data saga-router
 #   docker exec saga /saga-router keys create omp
+#
+# With the /admin dashboard (then set its password before using it):
+#   docker build --build-arg FEATURES=dashboard -t saga-router:dashboard .
+#   docker exec -i saga /saga-router dashboard-password
 
 FROM rust:1-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY . .
+ARG FEATURES=""
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p saga-server \
+    cargo build --release --locked -p saga-server ${FEATURES:+--features "$FEATURES"} \
     && cp target/release/saga-router /saga-router
 # Data folder owned by the runtime user; Docker copies this ownership into
 # a new named volume mounted at /data.

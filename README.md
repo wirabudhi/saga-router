@@ -2,8 +2,8 @@
 
 Gateway LLM OpenAI-compatible dalam **satu binary Rust** (sekitar 6 MB, RAM sekitar 7 MB).
 Fiturnya: satu endpoint `/v1/chat/completions`, combo model, fallback antar akun dengan
-cooldown/backoff, dan pencatatan usage. Tanpa Node.js, tanpa runtime lain, tanpa dashboard
-web: konfigurasi lewat satu file `config.toml` dan perintah CLI.
+cooldown/backoff, dan pencatatan usage. Tanpa Node.js dan tanpa runtime lain: konfigurasi lewat
+satu file `config.toml` dan perintah CLI, atau lewat dashboard web opsional (varian `dashboard`).
 
 ## Fitur
 
@@ -19,6 +19,8 @@ web: konfigurasi lewat satu file `config.toml` dan perintah CLI.
 | Usage harian per provider/akun/model (`saga-router usage`) | ✅ |
 | Import sekali jalan dari 9router (`saga-router import-9router`) | ✅ |
 | Refresh token OAuth CodeBuddy otomatis (5 menit sebelum expired, atau saat 401) | ✅ |
+| Reload config tanpa restart (`kill -HUP`) | ✅ |
+| Dashboard web `/admin` (varian `dashboard`): provider, akun, combo, API key, usage | ✅ |
 
 ## Mulai
 
@@ -42,10 +44,31 @@ Importer membawa akun CodeBuddy, node OpenAI-compatible beserta akunnya, model c
 dan API key aktif. Nama model (`cbcn/glm-5.2`, `lyber/…`, nama combo) dan API key klien tetap
 sama, jadi konfigurasi klien tidak perlu diubah. Yang tidak didukung dicantumkan di laporan.
 
+## Dashboard (opsional)
+
+Varian `dashboard` menambahkan halaman web di `/admin`: ringkasan status, endpoint & API key,
+provider dan akunnya (tambah/edit/hapus, reset cooldown), combo, dan grafik usage. Halamannya
+dirender server dari Rust, tanpa JavaScript; perubahan langsung berlaku tanpa restart.
+Build biasa tidak berisi kode dashboard sama sekali.
+
+```bash
+cargo build --release --features saga-server/dashboard
+./target/release/saga-router                      # buka http://localhost:20128/admin
+```
+
+- Saga jalan di `127.0.0.1` (default): dashboard terbuka tanpa login, hanya dari komputer itu.
+- Saga dibuka ke jaringan (`0.0.0.0`, Docker): dashboard mati sampai password di-set:
+  `saga-router dashboard-password` (hapus dengan `--clear`).
+- Menyimpan dari dashboard menulis ulang `config.toml` (komentar hilang; versi sebelumnya
+  disimpan sebagai `config.toml.bak`). Key dan token di form hanya bisa ditulis, tidak pernah
+  ditampilkan lagi.
+
 ## Instalasi
 
 **Binary siap pakai.** Setiap tag `v*` menerbitkan binary statis di GitHub Releases:
-Linux x86_64/aarch64 (musl, tanpa dependensi) dan macOS arm64. Tiap file disertai `.sha256`.
+Linux x86_64/aarch64 (musl, tanpa dependensi) dan macOS arm64, masing-masing versi biasa
+(`saga-router-*`) dan versi dengan dashboard (`saga-router-dashboard-*`). Tiap file disertai
+`.sha256`. Image Docker: `ghcr.io/wirabudhi/saga-router:<versi>` dan `:<versi>-dashboard`.
 
 **Docker** (image `FROM scratch`, sekitar 7,6 MB, user non-root, data di volume `/data`):
 
@@ -165,7 +188,10 @@ saga-router keys list | revoke <id|nama>
 saga-router usage [hari]
 saga-router import-9router [file] [--force]
 saga-router healthcheck          exit 0 kalau server lokal menjawab /health
+saga-router dashboard-password [--clear]   (varian dashboard) set password /admin
 ```
+
+`kill -HUP <pid>` membaca ulang `config.toml` tanpa memutus koneksi (host/port tetap butuh restart).
 
 ## Struktur
 
@@ -174,7 +200,8 @@ crates/
 ├── saga-core     engine: request builder, SSE (fold/tap usage), aturan fallback, CodeBuddy
 ├── saga-config   config.toml: parsing, validasi, resolusi model/combo
 ├── saga-store    state.sqlite: API key (hash), cooldown, usage, token OAuth
-└── saga-server   axum server, proxy + fallback, refresh token, CLI, importer 9router
+└── saga-server   axum server, proxy + fallback, refresh token, CLI, importer 9router,
+                  dashboard /admin (feature `dashboard`)
 ```
 
 `Dockerfile`, `packaging/systemd/`, dan `.github/workflows/` (CI + rilis, hanya langkah shell
@@ -184,6 +211,7 @@ tanpa action JavaScript).
 
 ```bash
 cargo test --workspace
+cargo test --workspace --features saga-server/dashboard
 ```
 
 ## Lisensi

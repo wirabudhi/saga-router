@@ -352,13 +352,14 @@ fn usage(paths: &Paths, days: i64) -> Res {
         println!("No requests since {since}.");
         return Ok(());
     }
-    println!("{:<10}  {:<24} {:>8} {:>6} {:>12} {:>12}", "day", "provider/account · model", "requests", "errors", "prompt tok", "output tok");
-    for r in rows {
+    let names: Vec<String> = rows.iter().map(|r| format!("{}/{} · {}", r.provider, r.account, r.model)).collect();
+    let w = names.iter().map(|n| n.chars().count()).max().unwrap_or(0).max(24);
+    println!("{:<10}  {:<w$} {:>8} {:>6} {:>12} {:>12}", "day", "provider/account · model", "requests", "errors", "prompt tok", "output tok");
+    for (r, name) in rows.iter().zip(&names) {
+        let pad = w - name.chars().count();
         println!(
-            "{:<10}  {:<24} {:>8} {:>6} {:>12} {:>12}",
-            r.day,
-            format!("{}/{} · {}", r.provider, r.account, r.model),
-            r.requests, r.errors, r.prompt_tokens, r.completion_tokens
+            "{:<10}  {name}{:pad$} {:>8} {:>6} {:>12} {:>12}",
+            r.day, "", r.requests, r.errors, r.prompt_tokens, r.completion_tokens
         );
     }
     Ok(())

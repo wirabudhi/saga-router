@@ -14,6 +14,7 @@ importer sekali jalan di `crates/saga-server/src/import.rs` (membaca `data.sqlit
 ```bash
 cargo build --workspace
 cargo test --workspace          # semua harus hijau
+cargo test --workspace --features saga-server/dashboard
 cargo run -p saga-server --bin saga-router -- check
 ```
 
@@ -43,8 +44,13 @@ cargo run -p saga-server --bin saga-router -- check
 
 - Keamanan dulu: API key wajib untuk host non-loopback, key hanya disimpan sebagai hash,
   token akun tidak pernah masuk log/laporan, `config.toml` dan `state.sqlite` mode 600.
-- Jangan tambahkan fitur yang sudah di-cut: dashboard web, token saver, web-scraping
-  executor, MITM, tunnel, SAML/OIDC, media.
+- Dashboard web hanya lewat feature `dashboard` (`crates/saga-server/src/dashboard/`):
+  HTML dirender server dengan maud, tanpa JavaScript dan tanpa build Node. Build default
+  tidak boleh berisi kodenya. Akses: password (argon2, `saga-router dashboard-password`)
+  atau, tanpa password, hanya listener loopback + `Host` localhost; request yang mengubah
+  data wajib same-origin. Token/key di form bersifat write-only, tidak pernah dirender balik.
+- Jangan tambahkan fitur yang sudah di-cut: token saver, web-scraping executor, MITM,
+  tunnel, SAML/OIDC, media.
 - Jangan tambahkan logika yang mengakali deteksi/anti-abuse provider (mis. menulis ulang
   system prompt klien).
 - Commit: Conventional Commits (`feat(core): …`, `fix(server): …`).

@@ -26,3 +26,5 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Test
         run: cargo test --workspace --locked
+      - name: Test with the dashboard
+        run: cargo test --workspace --locked --features saga-server/dashboard

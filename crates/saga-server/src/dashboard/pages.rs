@@ -376,13 +376,13 @@ fn auth_summary(a: &Account) -> Markup {
     }
 }
 
-fn account_fields(a: Option<&Account>, oauth: bool) -> Markup {
+fn account_fields(f: &str, a: Option<&Account>, oauth: bool) -> Markup {
     let editing = a.is_some();
     let keep = if editing { "Leave blank to keep the current one." } else { "" };
     html! {
         div.field {
-            label { "API key / access token" }
-            input type="password" name="api_key" autocomplete="off" placeholder=(if editing { "••••••••  (unchanged)" } else { "sk-…" });
+            label for={ (f) "-key" } { "API key / access token" }
+            input id={ (f) "-key" } type="password" name="api_key" autocomplete="off" placeholder=(if editing { "••••••••  (unchanged)" } else { "paste the key" });
             div.hint { "Write-only: it is never shown again. " (keep) }
         }
         @if editing && a.is_some_and(|a| a.api_key.is_some()) {
@@ -390,19 +390,19 @@ fn account_fields(a: Option<&Account>, oauth: bool) -> Markup {
         }
         div.cols {
             div.field {
-                label { "Or read it from env" }
-                input type="text" name="api_key_env" value=(a.and_then(|a| a.api_key_env.clone()).unwrap_or_default()) placeholder="RIVER_KEY_1";
+                label for={ (f) "-env" } { "Or read it from env" }
+                input id={ (f) "-env" } type="text" name="api_key_env" value=(a.and_then(|a| a.api_key_env.clone()).unwrap_or_default()) placeholder="RIVER_KEY_1";
             }
             div.field {
-                label { "Priority" }
-                input type="number" name="priority" value=(a.map_or(0, |a| a.priority)) step="1";
+                label for={ (f) "-prio" } { "Priority" }
+                input id={ (f) "-prio" } type="number" name="priority" value=(a.map_or(0, |a| a.priority)) step="1";
                 div.hint { "Lower is tried first." }
             }
         }
         @if oauth {
             div.field {
-                label { "Refresh token" }
-                input type="password" name="refresh_token" autocomplete="off" placeholder=(if editing { "••••••••  (unchanged)" } else { "optional" });
+                label for={ (f) "-rt" } { "Refresh token" }
+                input id={ (f) "-rt" } type="password" name="refresh_token" autocomplete="off" placeholder=(if editing { "••••••••  (unchanged)" } else { "optional" });
                 div.hint { "With it, the access token is renewed automatically. " (keep) }
             }
         }
@@ -455,7 +455,7 @@ pub async fn provider(
                                 div id={ "acc-" (i) } popover {
                                     h3 { "Edit " (a.name) }
                                     form method="post" action={ "/admin/providers/" (pid) "/accounts/" (aid) } {
-                                        (account_fields(Some(a), oauth))
+                                        (account_fields(&format!("acc-{i}-f"), Some(a), oauth))
                                         div.row { button.btn.primary type="submit" { "Save" } button.btn type="button" popovertarget={ "acc-" (i) } popovertargetaction="hide" { "Cancel" } }
                                     }
                                     form method="post" action={ "/admin/providers/" (pid) "/accounts/" (aid) "/delete" } {
@@ -493,8 +493,8 @@ pub async fn provider(
         div #new-account popover {
             h3 { "Add account to " (p.id) }
             form method="post" action={ "/admin/providers/" (pid) "/accounts" } {
-                div.field { label { "Name" } input type="text" name="name" required placeholder="main, Key 2…"; }
-                (account_fields(None, oauth))
+                div.field { label for="new-acc-name" { "Name" } input #new-acc-name type="text" name="name" required placeholder="main, Key 2…"; }
+                (account_fields("new-acc", None, oauth))
                 div.row { button.btn.primary type="submit" { "Add account" } button.btn type="button" popovertarget="new-account" popovertargetaction="hide" { "Cancel" } }
             }
         }
@@ -517,21 +517,21 @@ fn combo_form(id: &str, c: Option<&saga_config::Combo>) -> Markup {
             h3 { @if let Some(c) = c { "Edit " (c.name) } @else { "New combo" } }
             form method="post" action="/admin/combos" {
                 input type="hidden" name="original" value=(c.map(|c| c.name.clone()).unwrap_or_default());
-                div.field { label { "Name" } input type="text" name="name" required value=(c.map(|c| c.name.clone()).unwrap_or_default()) placeholder="smart"; div.hint { "Clients use this as the model name." } }
+                div.field { label for={ (id) "-name" } { "Name" } input id={ (id) "-name" } type="text" name="name" required value=(c.map(|c| c.name.clone()).unwrap_or_default()) placeholder="smart"; div.hint { "Clients use this as the model name." } }
                 div.field {
-                    label { "Models, in order" }
-                    textarea name="models" required placeholder="cbai/deepseek-v4.1-flash\nriver-ai/GLM-5.3(high)" { (c.map(|c| c.models.join("\n")).unwrap_or_default()) }
+                    label for={ (id) "-models" } { "Models, in order" }
+                    textarea id={ (id) "-models" } name="models" required placeholder="cbai/deepseek-v4.1-flash\nriver-ai/GLM-5.3(high)" { (c.map(|c| c.models.join("\n")).unwrap_or_default()) }
                     div.hint { "One per line: " code { "provider/model" } ", a bare model name, or with a thinking level like " code { "(high)" } "." }
                 }
                 div.cols {
                     div.field {
-                        label { "Strategy" }
-                        select name="strategy" {
+                        label for={ (id) "-strat" } { "Strategy" }
+                        select id={ (id) "-strat" } name="strategy" {
                             option value="fallback" selected[!rr] { "Fallback (always start at the top)" }
                             option value="round-robin" selected[rr] { "Round-robin (take turns)" }
                         }
                     }
-                    div.field { label { "Sticky limit" } input type="number" name="sticky_limit" min="1" value=(c.and_then(|c| c.sticky_limit).map(|s| s.to_string()).unwrap_or_default()) placeholder="1"; div.hint { "Round-robin: requests per model before moving on." } }
+                    div.field { label for={ (id) "-sticky" } { "Sticky limit" } input id={ (id) "-sticky" } type="number" name="sticky_limit" min="1" value=(c.and_then(|c| c.sticky_limit).map(|s| s.to_string()).unwrap_or_default()) placeholder="1"; div.hint { "Round-robin: requests per model before moving on." } }
                 }
                 div.row { button.btn.primary type="submit" { "Save combo" } button.btn type="button" popovertarget=(id) popovertargetaction="hide" { "Cancel" } }
             }
