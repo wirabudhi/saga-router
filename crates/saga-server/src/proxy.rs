@@ -9,7 +9,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
-use saga_config::{Account, ComboStrategy, Strategy, Target};
+use saga_config::{Account, ComboStrategy, Config, Strategy, Target};
 use saga_core::fallback::{self, Decision};
 use saga_core::quirks::codebuddy;
 use saga_core::shape::{self, Thinking};
@@ -36,10 +36,10 @@ fn core_error_response(err: &CoreError) -> Response {
 }
 
 /// Accounts in the order to try them.
-fn ordered_accounts<'a>(state: &'a Shared, provider: usize) -> Vec<&'a Account> {
-    let mut accounts = state.config.active_accounts(provider);
-    if state.config.providers[provider].strategy == Strategy::RoundRobin && accounts.len() > 1 {
-        let start = state.health.next_cursor(provider) % accounts.len();
+fn ordered_accounts<'a>(state: &Shared, cfg: &'a Config, provider: usize) -> Vec<&'a Account> {
+    let mut accounts = cfg.active_accounts(provider);
+    if cfg.providers[provider].strategy == Strategy::RoundRobin && accounts.len() > 1 {
+        let start = state.health.next_cursor(&cfg.providers[provider].id) % accounts.len();
         accounts.rotate_left(start);
     }
     accounts
@@ -130,15 +130,15 @@ struct Planned {
 
 /// Targets for what the client asked, in the order to try them, and whether
 /// this is a combo (combos fall through on empty answers).
-fn plan(state: &Shared, requested: &str, body: &Value) -> (Vec<Planned>, bool) {
+fn plan(state: &Shared, cfg: &Config, requested: &str, body: &Value) -> (Vec<Planned>, bool) {
     let (base, thinking) = shape::split_thinking_suffix(requested);
-    let Some((index, combo)) = state.config.combo(base) else {
-        let targets = state.config.resolve_entry(base);
+    let Some((_, combo)) = cfg.combo(base) else {
+        let targets = cfg.resolve_entry(base);
         return (targets.into_iter().map(|target| Planned { target, thinking: thinking.clone() }).collect(), false);
     };
     let mut entries: Vec<&str> = combo.models.iter().map(String::as_str).collect();
     if combo.strategy == ComboStrategy::RoundRobin {
-        let start = state.health.combo_start(index, entries.len(), combo.sticky_limit.unwrap_or(1));
+        let start = state.health.combo_start(&combo.name, entries.len(), combo.sticky_limit.unwrap_or(1));
         entries.rotate_left(start);
     }
     let mut planned: Vec<Planned> = entries
@@ -146,7 +146,7 @@ fn plan(state: &Shared, requested: &str, body: &Value) -> (Vec<Planned>, bool) {
         .flat_map(|entry| {
             let (m, t) = shape::split_thinking_suffix(entry);
             let t = t.or_else(|| thinking.clone());
-            state.config.resolve_entry(m).into_iter().map(move |target| Planned { target, thinking: t.clone() })
+            cfg.resolve_entry(m).into_iter().map(move |target| Planned { target, thinking: t.clone() })
         })
         .collect();
     // Images in the request: models that can read them go first (stable).
@@ -181,7 +181,9 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
     };
     let client_stream = client_body.get("stream").and_then(Value::as_bool).unwrap_or(false);
 
-    let (planned, is_combo) = plan(&state, &requested, &client_body);
+    // One config for the whole request, even if it is reloaded meanwhile.
+    let cfg = state.config();
+    let (planned, is_combo) = plan(&state, &cfg, &requested, &client_body);
     if planned.is_empty() {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -195,18 +197,18 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
     let mut earliest_free: Option<i64> = None;
 
     for (i, Planned { target, thinking }) in planned.iter().enumerate() {
-        let provider = &state.config.providers[target.provider];
+        let provider = &cfg.providers[target.provider];
         let kind = kind_of(provider.kind);
         // Combos move on from an empty answer unless this is the last model.
         let check_empty = is_combo && i + 1 < planned.len();
         let shaped = shape_for(kind, &target.upstream_model, &client_body, client_stream, thinking.clone());
-        'accounts: for account in ordered_accounts(&state, target.provider) {
+        'accounts: for account in ordered_accounts(&state, &cfg, target.provider) {
             let attempt = Attempt { provider_id: &provider.id, account: &account.name, model: &target.upstream_model };
             if let Some(until) = state.health.resting_until(&provider.id, &account.name, &target.upstream_model, now_ms()) {
                 earliest_free = Some(earliest_free.map_or(until, |e| e.min(until)));
                 continue;
             }
-            let Some(mut token) = tokens::access_token(&state, target.provider, account).await else {
+            let Some(mut token) = tokens::access_token(&state, provider, account).await else {
                 tracing::warn!(provider = %provider.id, account = %account.name, "account has no token; skipped");
                 continue;
             };
@@ -239,9 +241,9 @@ pub async fn chat_completions(State(state): State<Shared>, headers: HeaderMap, b
                     }
                     Outcome::Failed(err, decision) => {
                         // An expired OAuth token: renew it and retry this account once.
-                        if !refreshed && err.status() == 401 && tokens::can_refresh(&state, target.provider, account) {
+                        if !refreshed && err.status() == 401 && tokens::can_refresh(provider, account) {
                             refreshed = true;
-                            match tokens::refresh(&state, target.provider, account, Some(&token)).await {
+                            match tokens::refresh(&state, provider, account, Some(&token)).await {
                                 Ok(fresh) => {
                                     token = fresh;
                                     if state.health.clear(&provider.id, &account.name, ALL_MODELS) {

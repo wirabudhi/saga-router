@@ -170,7 +170,7 @@ fn serve(paths: &Paths) -> Res {
         .build()?;
     let store = Arc::new(open_store(paths)?);
     rt.block_on(async move {
-        let state = saga_server::AppState::new(cfg, store)?;
+        let state = saga_server::AppState::with_config_path(cfg, store, Some(paths.config.clone()))?;
         saga_server::serve(state).await
     })
 }

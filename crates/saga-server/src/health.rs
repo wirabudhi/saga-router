@@ -1,7 +1,6 @@
 //! Which accounts are resting, kept in memory and mirrored to `state.sqlite`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use saga_store::Cooldown;
@@ -13,10 +12,10 @@ type Key = (String, String, String);
 
 pub struct Health {
     cooldowns: Mutex<HashMap<Key, Cooldown>>,
-    /// Round-robin cursor per provider.
-    cursors: Vec<AtomicUsize>,
-    /// Round-robin combos: `(start index, requests sent to it so far)`.
-    combo_turns: Mutex<HashMap<usize, (usize, u32)>>,
+    /// Round-robin cursor per provider id.
+    cursors: Mutex<HashMap<String, usize>>,
+    /// Round-robin combos by name: `(start index, requests sent to it so far)`.
+    combo_turns: Mutex<HashMap<String, (usize, u32)>>,
 }
 
 fn key(provider: &str, account: &str, model: &str) -> Key {
@@ -24,14 +23,14 @@ fn key(provider: &str, account: &str, model: &str) -> Key {
 }
 
 impl Health {
-    pub fn new(providers: usize, loaded: Vec<Cooldown>) -> Health {
+    pub fn new(loaded: Vec<Cooldown>) -> Health {
         let map = loaded
             .into_iter()
             .map(|c| (key(&c.provider, &c.account, &c.model), c))
             .collect();
         Health {
             cooldowns: Mutex::new(map),
-            cursors: (0..providers).map(|_| AtomicUsize::new(0)).collect(),
+            cursors: Mutex::new(HashMap::new()),
             combo_turns: Mutex::new(HashMap::new()),
         }
     }
@@ -70,18 +69,22 @@ impl Health {
     }
 
     /// Next round-robin start offset for a provider.
-    pub fn next_cursor(&self, provider: usize) -> usize {
-        self.cursors.get(provider).map(|c| c.fetch_add(1, Ordering::Relaxed)).unwrap_or(0)
+    pub fn next_cursor(&self, provider: &str) -> usize {
+        let mut cursors = self.cursors.lock().unwrap_or_else(|e| e.into_inner());
+        let c = cursors.entry(provider.to_string()).or_insert(0);
+        let now = *c;
+        *c = c.wrapping_add(1);
+        now
     }
 
     /// Where a round-robin combo of `len` models starts this request. Each
     /// model serves `sticky` requests in a row before the next takes over.
-    pub fn combo_start(&self, combo: usize, len: usize, sticky: u32) -> usize {
+    pub fn combo_start(&self, combo: &str, len: usize, sticky: u32) -> usize {
         if len <= 1 {
             return 0;
         }
         let mut turns = self.combo_turns.lock().unwrap_or_else(|e| e.into_inner());
-        let (index, used) = turns.entry(combo).or_insert((0, 0));
+        let (index, used) = turns.entry(combo.to_string()).or_insert((0, 0));
         let start = *index % len;
         *used += 1;
         if *used >= sticky.max(1) {
@@ -111,7 +114,7 @@ mod tests {
 
     #[test]
     fn model_and_account_wide_cooldowns() {
-        let h = Health::new(1, vec![cd("m", 100, 2)]);
+        let h = Health::new(vec![cd("m", 100, 2)]);
         assert_eq!(h.resting_until("p", "a", "m", 50), Some(100));
         assert_eq!(h.resting_until("p", "a", "other", 50), None);
         assert_eq!(h.resting_until("p", "a", "m", 150), None);
@@ -124,19 +127,19 @@ mod tests {
 
     #[test]
     fn combo_turns_respect_sticky_limit() {
-        let h = Health::new(0, vec![]);
-        let starts: Vec<_> = (0..6).map(|_| h.combo_start(0, 3, 2)).collect();
+        let h = Health::new(vec![]);
+        let starts: Vec<_> = (0..6).map(|_| h.combo_start("a", 3, 2)).collect();
         assert_eq!(starts, vec![0, 0, 1, 1, 2, 2]);
-        assert_eq!(h.combo_start(1, 2, 1), 0);
-        assert_eq!(h.combo_start(1, 2, 1), 1);
-        assert_eq!(h.combo_start(1, 2, 1), 0);
-        assert_eq!(h.combo_start(2, 1, 1), 0);
+        assert_eq!(h.combo_start("b", 2, 1), 0);
+        assert_eq!(h.combo_start("b", 2, 1), 1);
+        assert_eq!(h.combo_start("b", 2, 1), 0);
+        assert_eq!(h.combo_start("c", 1, 1), 0);
     }
 
     #[test]
     fn cursors_advance() {
-        let h = Health::new(2, vec![]);
-        assert_eq!((h.next_cursor(1), h.next_cursor(1), h.next_cursor(0)), (0, 1, 0));
-        assert_eq!(h.next_cursor(9), 0);
+        let h = Health::new(vec![]);
+        assert_eq!((h.next_cursor("b"), h.next_cursor("b"), h.next_cursor("a")), (0, 1, 0));
+        assert_eq!(h.next_cursor("z"), 0);
     }
 }

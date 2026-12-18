@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use saga_config::Account;
+use saga_config::{Account, Provider};
 use saga_core::quirks::codebuddy::{self, REFRESH_EARLY_MS};
 use saga_core::time::{now_ms, parse_iso_to_epoch_ms};
 use saga_core::CoreError;
@@ -21,6 +21,9 @@ type Key = (String, String);
 
 #[derive(Debug, Clone)]
 struct Cred {
+    /// The config `refresh_token` this came from; a new one in the config
+    /// makes this entry stale.
+    seed: String,
     access: Option<String>,
     refresh: String,
     expires_ms: Option<i64>,
@@ -38,13 +41,13 @@ pub struct Tokens {
     locks: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn key(state: &Shared, provider: usize, account: &Account) -> Key {
-    (state.config.providers[provider].id.clone(), account.name.clone())
+fn key(provider: &Provider, account: &Account) -> Key {
+    (provider.id.clone(), account.name.clone())
 }
 
 /// `refresh_token` from config, when this account can be refreshed.
-fn seed<'a>(state: &Shared, provider: usize, account: &'a Account) -> Option<&'a str> {
-    kind_of(state.config.providers[provider].kind).codebuddy()?;
+fn seed<'a>(provider: &Provider, account: &'a Account) -> Option<&'a str> {
+    kind_of(provider.kind).codebuddy()?;
     account.refresh_token.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -54,8 +57,13 @@ impl Tokens {
         locks.entry(k.clone()).or_default().clone()
     }
 
-    fn cached(&self, k: &Key) -> Option<Cred> {
-        self.cache.lock().unwrap_or_else(|p| p.into_inner()).get(k).cloned()
+    fn cached(&self, k: &Key, seed: &str) -> Option<Cred> {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).get(k).filter(|c| c.seed == seed).cloned()
+    }
+
+    /// Drop cached tokens (after the config changed); state.sqlite keeps them.
+    pub fn forget_all(&self) {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     fn remember(&self, k: Key, c: Cred) {
@@ -64,21 +72,27 @@ impl Tokens {
 }
 
 /// Current credentials: memory, else state.sqlite, else config.toml.
-async fn load(state: &Shared, provider: usize, account: &Account, seed: &str) -> Cred {
-    let k = key(state, provider, account);
-    if let Some(c) = state.tokens.cached(&k) {
+async fn load(state: &Shared, provider: &Provider, account: &Account, seed: &str) -> Cred {
+    let k = key(provider, account);
+    if let Some(c) = state.tokens.cached(&k, seed) {
         return c;
     }
     let store = state.store.clone();
     let (p, a, s) = (k.0.clone(), k.1.clone(), seed.to_string());
     let stored = tokio::task::spawn_blocking(move || store.get_token(&p, &a, &s)).await;
     let cred = match stored {
-        Ok(Ok(Some(t))) => Cred { access: Some(t.access_token), refresh: t.refresh_token, expires_ms: t.expires_ms },
+        Ok(Ok(Some(t))) => Cred {
+            seed: seed.to_string(),
+            access: Some(t.access_token),
+            refresh: t.refresh_token,
+            expires_ms: t.expires_ms,
+        },
         other => {
             if let Ok(Err(e)) = other {
                 tracing::warn!(error = %e, "reading stored token failed");
             }
             Cred {
+                seed: seed.to_string(),
                 access: account.token(),
                 refresh: seed.to_string(),
                 expires_ms: account.expires_at.as_deref().and_then(parse_iso_to_epoch_ms),
@@ -91,8 +105,8 @@ async fn load(state: &Shared, provider: usize, account: &Account, seed: &str) ->
 
 /// The token to send for this account, renewing it first when it is about
 /// to expire. `None` when the account has no usable token.
-pub async fn access_token(state: &Shared, provider: usize, account: &Account) -> Option<String> {
-    let Some(seed) = seed(state, provider, account) else {
+pub async fn access_token(state: &Shared, provider: &Provider, account: &Account) -> Option<String> {
+    let Some(seed) = seed(provider, account) else {
         return account.token();
     };
     let cred = load(state, provider, account, seed).await;
@@ -102,29 +116,29 @@ pub async fn access_token(state: &Shared, provider: usize, account: &Account) ->
     match refresh(state, provider, account, cred.access.as_deref()).await {
         Ok(t) => Some(t),
         Err(e) => {
-            tracing::warn!(provider = %key(state, provider, account).0, account = %account.name, "token refresh failed: {}", e.message());
+            tracing::warn!(provider = %provider.id, account = %account.name, "token refresh failed: {}", e.message());
             cred.access
         }
     }
 }
 
 /// Whether a 401 for this account is worth a refresh-and-retry.
-pub fn can_refresh(state: &Shared, provider: usize, account: &Account) -> bool {
-    seed(state, provider, account).is_some()
+pub fn can_refresh(provider: &Provider, account: &Account) -> bool {
+    seed(provider, account).is_some()
 }
 
 /// Renew the access token. `stale` is the token that just failed or
 /// expired; if another request already replaced it, that result is reused.
 pub async fn refresh(
     state: &Shared,
-    provider: usize,
+    provider: &Provider,
     account: &Account,
     stale: Option<&str>,
 ) -> Result<String, CoreError> {
-    let Some(seed) = seed(state, provider, account) else {
+    let Some(seed) = seed(provider, account) else {
         return Err(CoreError::InvalidRequest("account has no refresh_token".into()));
     };
-    let k = key(state, provider, account);
+    let k = key(provider, account);
     let lock = state.tokens.lock_for(&k);
     let _guard = lock.lock().await;
 
@@ -133,7 +147,7 @@ pub async fn refresh(
         return Ok(cred.access.expect("fresh implies a token"));
     }
 
-    let p = &state.config.providers[provider];
+    let p = provider;
     let variant = kind_of(p.kind).codebuddy().expect("seed implies CodeBuddy");
     let renewed =
         codebuddy::refresh_token(state.upstream.client(), variant, p.base_url.as_deref(), &cred.refresh).await?;
@@ -146,7 +160,12 @@ pub async fn refresh(
     };
     state.tokens.remember(
         k.clone(),
-        Cred { access: Some(token.access_token.clone()), refresh: token.refresh_token.clone(), expires_ms: token.expires_ms },
+        Cred {
+            seed: seed.to_string(),
+            access: Some(token.access_token.clone()),
+            refresh: token.refresh_token.clone(),
+            expires_ms: token.expires_ms,
+        },
     );
     // Wait for the write: a rotated refresh token must survive a restart.
     let store = state.store.clone();
