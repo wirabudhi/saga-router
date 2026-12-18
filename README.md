@@ -47,7 +47,8 @@ sama, jadi konfigurasi klien tidak perlu diubah. Yang tidak didukung dicantumkan
 ## Dashboard (opsional)
 
 Varian `dashboard` menambahkan halaman web di `/admin`: ringkasan status, endpoint & API key,
-provider dan akunnya (tambah/edit/hapus, reset cooldown), combo, dan grafik usage. Halamannya
+provider dan akunnya (tambah/edit/hapus, reset cooldown), combo, grafik usage, dan Quota
+Tracker (sisa kredit CodeBuddy per akun: paket bulanan dan bonus, di-cache 10 menit). Halamannya
 dirender server dari Rust, tanpa JavaScript; perubahan langsung berlaku tanpa restart.
 Build biasa tidak berisi kode dashboard sama sekali.
 

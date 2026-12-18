@@ -87,6 +87,26 @@ async fn refresh(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderMa
     axum::Json(json!({"code": 0, "msg": "OK", "data": data})).into_response()
 }
 
+/// CodeBuddy billing: `ok-*` tokens get one monthly pack, `expired` gets 401.
+async fn billing(State(log): State<Log>, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    let token = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim_start_matches("Bearer ")
+        .to_string();
+    log.lock().unwrap().push(Seen { path: uri.path().to_string(), token: token.clone(), headers, body: Value::Null });
+    if !token.starts_with("ok") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(json!({"code": 0, "data": {"Response": {"Data": {"Accounts": [{
+        "CycleCapacitySizePrecise": "500", "CycleCapacityUsedPrecise": "120.5",
+        "CycleStartTime": "2026-12-01 00:00:00", "CycleEndTime": "2099-12-31 23:59:59",
+        "DeductionEndTime": 4133980800000_i64
+    }]}}}}))
+    .into_response()
+}
+
 fn sse(events: Vec<Value>) -> Response {
     let mut text = String::new();
     for e in events {
@@ -106,6 +126,7 @@ pub async fn start_upstream() -> (String, Log) {
         .route("/v1/chat/completions", post(upstream))
         .route("/v2/chat/completions", post(upstream))
         .route("/v2/plugin/auth/token/refresh", post(refresh))
+        .route("/v2/billing/meter/get-user-resource", post(billing))
         .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

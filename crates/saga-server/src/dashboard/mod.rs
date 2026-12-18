@@ -12,6 +12,7 @@
 //! write-only here: pages never print them back.
 
 mod pages;
+mod quota;
 mod ui;
 
 use std::collections::HashMap;
@@ -40,6 +41,8 @@ const SESSION_MS: i64 = 12 * 3600 * 1000;
 pub struct Dashboard {
     sessions: Mutex<HashMap<String, i64>>,
     edit: tokio::sync::Mutex<()>,
+    /// Last quota snapshot (credit packs per CodeBuddy account).
+    quota: tokio::sync::Mutex<Option<quota::Snapshot>>,
 }
 
 /// What a page needs to know about the request.
@@ -168,6 +171,8 @@ pub fn routes(state: Shared) -> Router<Shared> {
         .route("/admin/combos", get(pages::combos).post(save_combo))
         .route("/admin/combos/{name}/delete", post(delete_combo))
         .route("/admin/usage", get(pages::usage))
+        .route("/admin/quota", get(quota::page))
+        .route("/admin/quota/refresh", post(quota::refresh))
         .route_layer(middleware::from_fn_with_state(state, guard))
 }
 

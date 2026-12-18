@@ -118,3 +118,47 @@ async fn network_listener_without_password_keeps_dashboard_off() {
     assert_eq!(resp.status(), 403);
     assert!(resp.text().await.unwrap().contains("Dashboard is off"));
 }
+
+#[tokio::test]
+async fn quota_tracker_reads_credit_packs_and_renews_expired_tokens() {
+    let (up, log) = common::start_upstream().await;
+    let config = r#"
+[[providers]]
+id = "cbai"
+kind = "codebuddy-intl"
+base_url = "{UP}/v2"
+models = ["glm-5.2"]
+
+  [[providers.accounts]]
+  name = "fresh"
+  api_key = "ok-1"
+
+  [[providers.accounts]]
+  name = "stale"
+  api_key = "expired"
+  refresh_token = "r-good"
+
+  [[providers.accounts]]
+  name = "broken"
+  api_key = "expired"
+"#;
+    let rig = common::start_router(config, &up).await;
+    let html = client().get(format!("{}/admin/quota", rig.url)).send().await.unwrap().text().await.unwrap();
+    assert!(html.contains("Quota Tracker"));
+    assert!(html.contains("379.50"), "500 - 120.5 left on a pack: {html}");
+    assert!(html.contains("2 / 3"), "two accounts answered, one failed");
+    assert!(html.contains("HTTP 401"), "the failing account shows its error");
+    assert!(!html.contains("ok-renewed") && !html.contains("r-good"), "no token in the page");
+    let calls = |log: &common::Log| log.lock().unwrap().iter().filter(|s| s.path.contains("billing")).count();
+    let first = calls(&log);
+    assert!(log.lock().unwrap().iter().any(|s| s.path.contains("refresh")), "stale token renewed");
+
+    // A second load within ten minutes is served from the cache.
+    client().get(format!("{}/admin/quota", rig.url)).send().await.unwrap();
+    assert_eq!(calls(&log), first);
+    // Refresh now asks again.
+    let r = post(&rig.url, "/admin/quota/refresh", Some(&rig.url), "").await;
+    assert_eq!(r.status(), 303);
+    client().get(format!("{}/admin/quota", rig.url)).send().await.unwrap();
+    assert!(calls(&log) > first);
+}

@@ -103,6 +103,14 @@ input:focus,select:focus,textarea:focus{border-color:var(--brand);box-shadow:0 0
 .bar{height:6px;border-radius:99px;background:var(--surface-2);overflow:hidden}
 .chart text{fill:var(--muted);font-size:11px}.chart .b{fill:var(--brand)}.chart .e{fill:var(--bad)}
 .chart line{stroke:var(--border)}
+progress.quota{appearance:none;-webkit-appearance:none;width:100%;min-width:140px;height:7px;border:0;border-radius:99px;
+  background:var(--surface-2);overflow:hidden;display:block;margin:2px 0 3px}
+progress.quota::-webkit-progress-bar{background:var(--surface-2);border-radius:99px}
+progress.quota::-webkit-progress-value{background:var(--brand);border-radius:99px}
+progress.quota::-moz-progress-bar{background:var(--brand);border-radius:99px}
+progress.quota.low::-webkit-progress-value{background:var(--bad)}
+progress.quota.low::-moz-progress-bar{background:var(--bad)}
+tr.sub td{border-top:0;padding-top:2px}
 details summary{cursor:pointer;color:var(--muted);font-size:12.5px}
 .login{min-height:100vh;display:grid;place-items:center;padding:20px}
 .login .card{width:min(380px,100%)}
@@ -130,6 +138,7 @@ pub fn icon(name: &str) -> Markup {
         "refresh" => "M20 12a8 8 0 1 1-2.3-5.7L20 8M20 3v5h-5",
         "edit" => "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
         "back" => "M15 18l-6-6 6-6",
+        "gauge" => "M12 14l4-4M3.5 18a9 9 0 1 1 17 0z",
         "lock" => "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
         _ => "M12 12h.01",
     };
@@ -159,6 +168,7 @@ const NAV: &[(&str, &str, &str, &str)] = &[
     ("providers", "/admin/providers", "Providers", "server"),
     ("combos", "/admin/combos", "Combos", "layers"),
     ("usage", "/admin/usage", "Usage", "chart"),
+    ("quota", "/admin/quota", "Quota Tracker", "gauge"),
 ];
 
 pub fn render(p: Page<'_>, body: Markup) -> Markup {

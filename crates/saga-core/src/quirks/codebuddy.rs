@@ -476,8 +476,173 @@ pub async fn refresh_token(
     }
 }
 
+// ── Credit quota ────────────────────────────────────────────────────────────
+
+/// One credit package of an account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreditPack {
+    /// `Monthly`, `Weekly 2`, `Bonus Pack 1`, …
+    pub label: String,
+    pub used: f64,
+    pub total: f64,
+    /// Next refill (recurring packs) or expiry (bonus packs).
+    pub resets_at_ms: Option<i64>,
+    /// Refills every cycle; otherwise a one-off bonus that expires.
+    pub recurring: bool,
+}
+
+/// Billing endpoint for a provider whose chat base URL is `base_url`.
+pub fn usage_url(v: Variant, base_url: Option<&str>) -> String {
+    let default = match v {
+        Variant::Cn => "https://copilot.tencent.com",
+        Variant::Intl => "https://www.codebuddy.ai",
+    };
+    let origin = base_url.and_then(origin_of).unwrap_or(default);
+    format!("{origin}/v2/billing/meter/get-user-resource")
+}
+
+/// A billing time: epoch seconds or milliseconds (number or digits), or a
+/// date-time string. Strings without a zone are China time (UTC+8).
+fn billing_time_ms(v: &Value) -> Option<i64> {
+    let from_number = |n: f64| Some(if n < 1e12 { (n * 1000.0) as i64 } else { n as i64 });
+    match v {
+        Value::Number(n) => n.as_f64().and_then(from_number),
+        Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<f64>().ok().and_then(from_number),
+        Value::String(s) => {
+            let t = s.trim();
+            let zoned = t.len() > 19 && (t.ends_with('Z') || t.ends_with('z') || t[19..].contains(['+', '-']));
+            let ms = parse_iso_to_epoch_ms(t)?;
+            Some(if zoned { ms } else { ms - 8 * 3_600_000 })
+        }
+        _ => None,
+    }
+}
+
+/// `*Precise` string when present, else the plain number.
+fn amount(pack: &Value, precise: &str, plain: &str) -> f64 {
+    let as_f64 = |v: &Value| match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    pack.get(precise).and_then(as_f64).or_else(|| pack.get(plain).and_then(as_f64)).unwrap_or(0.0)
+}
+
+/// Credit packs from a `get-user-resource` answer. Refill packs (their
+/// cycle ends more than two days before the resource expires) report the
+/// current cycle; bonus packs report their lifetime balance.
+pub fn parse_credit_packs(body: &Value) -> Result<Vec<CreditPack>, String> {
+    let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    if code != 0 {
+        return Err(format!("quota API answered code {code}"));
+    }
+    let accounts = body
+        .pointer("/data/Response/Data/Accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    const REFILL_GAP_MS: i64 = 2 * 86_400_000;
+    let cycle_end = |a: &Value| a.get("CycleEndTime").and_then(billing_time_ms);
+    let is_refill = |a: &Value| match (cycle_end(a), a.get("DeductionEndTime").and_then(billing_time_ms)) {
+        (Some(ce), Some(de)) => de - ce > REFILL_GAP_MS,
+        _ => false,
+    };
+    let by_end = |a: &Value| cycle_end(a).unwrap_or(i64::MAX);
+    let mut refills: Vec<&Value> = accounts.iter().filter(|a| is_refill(a)).collect();
+    let mut bonuses: Vec<&Value> = accounts.iter().filter(|a| !is_refill(a)).collect();
+    refills.sort_by_key(|a| by_end(a));
+    bonuses.sort_by_key(|a| by_end(a));
+
+    let mut packs = Vec::new();
+    let mut seen: std::collections::HashMap<&str, u32> = Default::default();
+    for a in refills {
+        let days = match (a.get("CycleStartTime").and_then(billing_time_ms), cycle_end(a)) {
+            (Some(s), Some(e)) => (e - s) as f64 / 86_400_000.0,
+            _ => 30.0,
+        };
+        let base = if days <= 1.5 { "Daily" } else if days <= 10.0 { "Weekly" } else { "Monthly" };
+        let n = seen.entry(base).or_default();
+        *n += 1;
+        packs.push(CreditPack {
+            label: if *n == 1 { base.to_string() } else { format!("{base} {n}") },
+            used: amount(a, "CycleCapacityUsedPrecise", "CycleCapacityUsed"),
+            total: amount(a, "CycleCapacitySizePrecise", "CycleCapacitySize"),
+            resets_at_ms: cycle_end(a),
+            recurring: true,
+        });
+    }
+    for (i, a) in bonuses.into_iter().enumerate() {
+        packs.push(CreditPack {
+            label: format!("Bonus Pack {}", i + 1),
+            used: amount(a, "CapacityUsedPrecise", "CapacityUsed"),
+            total: amount(a, "CapacitySizePrecise", "CapacitySize"),
+            resets_at_ms: cycle_end(a),
+            recurring: false,
+        });
+    }
+    Ok(packs)
+}
+
+/// Ask the billing endpoint for an account's credit packs.
+pub async fn fetch_credit_packs(
+    client: &reqwest::Client,
+    v: Variant,
+    base_url: Option<&str>,
+    token: &str,
+) -> Result<Vec<CreditPack>, CoreError> {
+    let mut req = client
+        .post(usage_url(v, base_url))
+        .timeout(std::time::Duration::from_secs(25))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .bearer_auth(token)
+        .body("{}");
+    for (k, val) in static_headers(v) {
+        req = req.header(k, val);
+    }
+    let resp = req.send().await.map_err(|e| CoreError::Transport(format!("quota: {e}")))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        // The body is not echoed: keep error text free of account data.
+        return Err(CoreError::upstream(status, format!("quota API answered HTTP {status}"), None));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|_| CoreError::Protocol("quota API: response is not JSON".into()))?;
+    parse_credit_packs(&body).map_err(CoreError::Protocol)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn credit_packs_split_refill_and_bonus() {
+        let body = json!({"code": 0, "data": {"Response": {"Data": {"Accounts": [
+            {"CapacitySize": 1000, "CapacityUsed": 10,
+             "CycleCapacitySizePrecise": "500.00", "CycleCapacityUsedPrecise": "6.54",
+             "CycleStartTime": "2026-12-01 00:00:00", "CycleEndTime": "2026-12-31 23:59:59",
+             "DeductionEndTime": 1830297600000_i64},
+            {"CapacitySizePrecise": "250", "CapacityUsedPrecise": "100.5",
+             "CycleStartTime": "2026-12-10 00:00:00", "CycleEndTime": "2027-01-10 00:00:00",
+             "DeductionEndTime": "1799510400000"},
+            {"CapacitySize": 50, "CapacityUsed": 0,
+             "CycleStartTime": "2026-12-01 00:00:00", "CycleEndTime": "2026-12-20 00:00:00",
+             "DeductionEndTime": "2026-12-20 00:00:00"}
+        ]}}}});
+        let packs = parse_credit_packs(&body).unwrap();
+        let labels: Vec<_> = packs.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, ["Monthly", "Bonus Pack 1", "Bonus Pack 2"]);
+        assert_eq!((packs[0].used, packs[0].total, packs[0].recurring), (6.54, 500.0, true));
+        assert_eq!((packs[1].used, packs[1].total, packs[1].recurring), (0.0, 50.0, false));
+        assert_eq!((packs[2].used, packs[2].total), (100.5, 250.0));
+        // 2026-12-31 23:59:59 China time = 15:59:59 UTC.
+        assert_eq!(packs[0].resets_at_ms, parse_iso_to_epoch_ms("2026-12-31T15:59:59Z"));
+        assert!(parse_credit_packs(&json!({"code": 11, "msg": "x"})).is_err());
+        assert_eq!(parse_credit_packs(&json!({"code": 0, "data": {}})).unwrap(), vec![]);
+        assert_eq!(usage_url(Variant::Cn, None), "https://copilot.tencent.com/v2/billing/meter/get-user-resource");
+    }
+
     #[test]
     fn refresh_urls() {
         use super::{refresh_url, Variant};
